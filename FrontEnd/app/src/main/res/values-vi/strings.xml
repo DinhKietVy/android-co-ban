@@ -816,4 +816,7 @@
     <string name="share_link_password_required_title">Liên kết có mật khẩu</string>
     <string name="share_link_enter_password_hint">Nhập mật khẩu liên kết</string>
     <string name="share_link_password_empty">Vui lòng nhập mật khẩu.</string>
+    <string name="trash_biometric_delete_title">Xác nhận xóa vĩnh viễn</string>
+    <string name="trash_biometric_delete_subtitle">Xác thực sinh trắc học để xóa vĩnh viễn tệp</string>
+    <string name="trash_biometric_delete_cancelled">Đã hủy xác thực. Tệp vẫn được giữ trong Thùng rác.</string>
 </resources>

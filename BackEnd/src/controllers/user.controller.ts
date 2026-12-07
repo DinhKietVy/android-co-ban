@@ -67,7 +67,7 @@ const issueAuthCookies = (
   user: { id: number; username: string }
 ) => {
   const accessToken = generateAccessToken({ id: user.id, account: user.username });
-  const refreshToken = generateRefreshToken({ id: user.id });
+  const refreshToken = generateRefreshToken({ id: user.id, account: user.username });
 
   res.cookie('refreshToken', refreshToken, {
     httpOnly: true,
@@ -196,7 +196,7 @@ export const login = async (req: Request, res: Response) => {
     }
 
     // Thiết bị lạ (fingerprint không có hoặc chưa tin tưởng) → gửi OTP
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
     const otpExpiry = new Date(Date.now() + 10 * 60 * 1000); // 10 phút
     const tempToken = crypto.randomBytes(32).toString('hex');
 
@@ -331,8 +331,8 @@ export const forgotPassword = async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Email khong ton tai trong he thong' });
     }
 
-    const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+    const resetCode = crypto.randomInt(100000, 1000000).toString();
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
 
     await pool.request()
       .input('email', sql.VarChar(255), normalizedEmail)

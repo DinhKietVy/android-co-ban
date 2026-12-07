@@ -19,6 +19,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.example.filemanagementapp.R
 import com.example.filemanagementapp.data.explorer.network.ExplorerNetworkModule
 import com.example.filemanagementapp.data.explorer.repository.ExplorerRepository
+import com.example.filemanagementapp.security.AppSecurityManager
+import com.example.filemanagementapp.security.BiometricAuthHelper
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
@@ -111,9 +113,12 @@ class TrashFragment : Fragment() {
             renderSelectionState()
         }
         view.findViewById<View>(R.id.deleteSelectedButton).setOnClickListener {
-            viewModel.deleteItemsForever(selectedIds.toSet())
-            selectedIds.clear()
-            renderSelectionState()
+            val idsToDelete = selectedIds.toSet()
+            verifyStepUpForPermanentDelete {
+                viewModel.deleteItemsForever(idsToDelete)
+                selectedIds.clear()
+                renderSelectionState()
+            }
         }
         view.findViewById<View>(R.id.closeSelectionButton)?.setOnClickListener {
             selectedIds.clear()
@@ -328,10 +333,12 @@ class TrashFragment : Fragment() {
 
         popupView.findViewById<View>(R.id.menuDeleteForever).setOnClickListener {
             popupWindow.dismiss()
-            viewModel.deleteItemsForever(setOf(item.id))
-            selectedIds.remove(item.id)
-            renderSelectionState()
-            Toast.makeText(requireContext(), getString(R.string.trash_deleted_item, item.name), Toast.LENGTH_SHORT).show()
+            verifyStepUpForPermanentDelete {
+                viewModel.deleteItemsForever(setOf(item.id))
+                selectedIds.remove(item.id)
+                renderSelectionState()
+                Toast.makeText(requireContext(), getString(R.string.trash_deleted_item, item.name), Toast.LENGTH_SHORT).show()
+            }
         }
 
         val xOffset = (-150 * resources.displayMetrics.density).toInt()
@@ -345,13 +352,39 @@ class TrashFragment : Fragment() {
             .setTitle(getString(R.string.trash_empty_confirm_title))
             .setMessage(getString(R.string.trash_empty_confirm_message, currentItems.size))
             .setPositiveButton(getString(R.string.trash_empty_confirm_positive)) { _, _ ->
-                viewModel.emptyTrash()
-                selectedIds.clear()
-                renderSelectionState()
-                Toast.makeText(requireContext(), getString(R.string.trash_emptied), Toast.LENGTH_SHORT).show()
+                verifyStepUpForPermanentDelete {
+                    viewModel.emptyTrash()
+                    selectedIds.clear()
+                    renderSelectionState()
+                    Toast.makeText(requireContext(), getString(R.string.trash_emptied), Toast.LENGTH_SHORT).show()
+                }
             }
             .setNegativeButton(getString(R.string.trash_empty_confirm_negative), null)
             .show()
+    }
+
+    private fun verifyStepUpForPermanentDelete(onConfirmed: () -> Unit) {
+        val hostActivity = activity ?: return
+        if (!BiometricAuthHelper.canAuthenticate(hostActivity)) {
+            onConfirmed()
+            return
+        }
+        BiometricAuthHelper.authenticate(
+            activity = hostActivity,
+            title = getString(R.string.trash_biometric_delete_title),
+            subtitle = getString(R.string.trash_biometric_delete_subtitle),
+            onSuccess = {
+                AppSecurityManager.markUnlocked()
+                onConfirmed()
+            },
+            onError = {
+                Toast.makeText(
+                    requireContext(),
+                    getString(R.string.trash_biometric_delete_cancelled),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        )
     }
 
     private fun toggleSelected(id: String) {

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { createUser, googleAuth, login, forgotPassword, verifyResetCode, resetPassword, autoLogin, updateProfile, changePassword, deleteAccount, verifyDeviceOTP, getTrustedDevices, removeTrustedDevice, removeAllTrustedDevices } from '../controllers/user.controller';
 import { authenticateToken } from '../middleware/auth';
+import { loginRateLimiter, forgotPasswordRateLimiter, otpVerifyRateLimiter } from '../middleware/rateLimit.middleware';
 
 const router = Router();
 
@@ -156,7 +157,7 @@ router.post('/google-auth', googleAuth);
  *       500:
  *         description: Lỗi máy chủ
  */
-router.post('/login', login);
+router.post('/login', loginRateLimiter, login);
 
 /**
  * @swagger
@@ -187,8 +188,8 @@ router.post('/login', login);
  *       500:
  *         description: Lỗi máy chủ
  */
-router.post('/forgot-password', forgotPassword);
-router.post('/verify-reset-code', verifyResetCode);
+router.post('/forgot-password', forgotPasswordRateLimiter, forgotPassword);
+router.post('/verify-reset-code', otpVerifyRateLimiter, verifyResetCode);
 
 /**
  * @swagger
@@ -227,7 +228,7 @@ router.post('/verify-reset-code', verifyResetCode);
  *       500:
  *         description: Lỗi máy chủ
  */
-router.post('/reset-password', resetPassword);
+router.post('/reset-password', otpVerifyRateLimiter, resetPassword);
 
 /**
  * @swagger
@@ -286,7 +287,7 @@ router.delete('/me', authenticateToken, deleteAccount);
  *       500:
  *         description: Lỗi máy chủ
  */
-router.post('/verify-device-otp', verifyDeviceOTP);
+router.post('/verify-device-otp', otpVerifyRateLimiter, verifyDeviceOTP);
 
 /**
  * @swagger

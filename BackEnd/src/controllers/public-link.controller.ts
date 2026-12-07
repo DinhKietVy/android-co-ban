@@ -5,9 +5,10 @@ import { randomUUID } from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { AuthRequest } from '../types';
+import { resolveSafeChildPath, resolveSafeUserRoot } from '../utils/pathSecurity';
 
 const bcrypt = require('bcrypt');
-const DATA_DIR = path.join(__dirname, '../../data');
+const DATA_DIR = path.resolve(__dirname, '../../data');
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -55,14 +56,7 @@ export const createPublicLink = async (req: AuthRequest, res: Response): Promise
             return;
         }
 
-        // Kiểm tra file/folder có tồn tại không
-        const absolutePath = path.join(DATA_DIR, filePath);
-        if (!fs.existsSync(absolutePath)) {
-            res.status(404).json({ error: 'File hoac thu muc khong ton tai' });
-            return;
-        }
-
-        // Kiểm tra quyền sở hữu: đường dẫn phải bắt đầu bằng username của user
+        // Kiểm tra quyền sở hữu: đường dẫn phải nằm trong thư mục của user và không chứa Path Traversal
         const pool = await connectDB();
         const userResult = await pool.request()
             .input('id', sql.Int, userId)
@@ -74,16 +68,24 @@ export const createPublicLink = async (req: AuthRequest, res: Response): Promise
         }
 
         const ownerUsername = userResult.recordset[0].username;
-        const normalizedFilePath = filePath.replace(/\\/g, '/');
-        if (!normalizedFilePath.startsWith(ownerUsername + '/') && normalizedFilePath !== ownerUsername) {
+        const userRoot = resolveSafeUserRoot(DATA_DIR, ownerUsername);
+        const absolutePath = resolveSafeChildPath(DATA_DIR, filePath);
+        if (!userRoot || !absolutePath || (absolutePath !== userRoot && !absolutePath.startsWith(userRoot + path.sep))) {
             res.status(403).json({ error: 'Khong co quyen chia se file nay' });
             return;
         }
 
+        if (!fs.existsSync(absolutePath)) {
+            res.status(404).json({ error: 'File hoac thu muc khong ton tai' });
+            return;
+        }
+
+        const normalizedFilePath = path.relative(DATA_DIR, absolutePath).replace(/\\/g, '/');
+
         // Kiểm tra đã có link chưa (mỗi file chỉ cần 1 link, cập nhật nếu đã có)
         const existingResult = await pool.request()
             .input('owner_id', sql.Int, userId)
-            .input('file_path', sql.VarChar(255), filePath)
+            .input('file_path', sql.VarChar(255), normalizedFilePath)
             .query(`
                 SELECT token FROM public_links
                 WHERE owner_id = @owner_id AND file_path = @file_path
@@ -130,7 +132,7 @@ export const createPublicLink = async (req: AuthRequest, res: Response): Promise
         await pool.request()
             .input('token', sql.VarChar(36), token)
             .input('owner_id', sql.Int, userId)
-            .input('file_path', sql.VarChar(255), filePath)
+            .input('file_path', sql.VarChar(255), normalizedFilePath)
             .input('expires_at', sql.DateTime, expiresAt)
             .input('password_hash', sql.VarChar(255), passwordHash)
             .input('is_one_time', sql.Bit, oneTimeFlag ? 1 : 0)
@@ -188,9 +190,9 @@ export const getPublicLinkInfo = async (req: Request, res: Response): Promise<vo
             return;
         }
 
-        const absolutePath = path.join(DATA_DIR, record.file_path);
+        const absolutePath = resolveSafeChildPath(DATA_DIR, record.file_path);
 
-        if (!fs.existsSync(absolutePath)) {
+        if (!absolutePath || !fs.existsSync(absolutePath)) {
             res.status(404).json({ error: 'Khong tim thay file tren server' });
             return;
         }
@@ -282,9 +284,9 @@ export const downloadPublicLink = async (req: Request, res: Response): Promise<v
             }
         }
 
-        const absolutePath = path.join(DATA_DIR, filePath);
+        const absolutePath = resolveSafeChildPath(DATA_DIR, filePath);
 
-        if (!fs.existsSync(absolutePath)) {
+        if (!absolutePath || !fs.existsSync(absolutePath)) {
             res.status(404).json({ error: 'File khong ton tai tren server' });
             return;
         }

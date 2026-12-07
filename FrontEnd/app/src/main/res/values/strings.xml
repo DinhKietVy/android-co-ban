@@ -816,4 +816,7 @@
     <string name="share_link_password_required_title">Password Required</string>
     <string name="share_link_enter_password_hint">Enter link password</string>
     <string name="share_link_password_empty">Please enter the password.</string>
+    <string name="trash_biometric_delete_title">Confirm Permanent Deletion</string>
+    <string name="trash_biometric_delete_subtitle">Authenticate with biometrics to permanently delete files</string>
+    <string name="trash_biometric_delete_cancelled">Verification cancelled. Files were kept in Trash.</string>
 </resources>

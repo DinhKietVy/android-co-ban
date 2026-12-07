@@ -9,26 +9,36 @@ import ffmpeg from 'fluent-ffmpeg';
 import libre from 'libreoffice-convert';
 import util from 'util';
 import AdmZip from 'adm-zip';
+import { AuthRequest } from '../types';
+import {
+  getAuthenticatedUsername,
+  isBlockedExecutable,
+  resolveSafeChildPath,
+  resolveSafeUserRoot,
+  sanitizeFileName,
+} from '../utils/pathSecurity';
+
+const DATA_ROOT = path.resolve(__dirname, '../../data');
+const BIN_ROOT = path.resolve(__dirname, '../../bin');
+const MAX_UPLOAD_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB
 
 // Cấu hình storage cho multer
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     // LƯU Ý: Phía client (frontend) cần gửi 'username' và 'targetPath' TRƯỚC trường 'file' trong form-data
-    // Nếu gửi file trước, req.body sẽ trống tại thời điểm này.
     const { username, targetPath } = req.body;
 
     if (!username) {
       return cb(new Error('Thiếu username trong request body (hoặc không được gửi trước file)'), '');
     }
 
-    // Đường dẫn gốc của user
-    const userRootPath = path.resolve(__dirname, '../../data', username);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    if (!userRootPath) {
+      return cb(new Error('Đường dẫn người dùng không hợp lệ'), '');
+    }
 
-    // Đường dẫn đích nơi muốn upload file (mặc định là thư mục gốc của user nếu không truyền)
-    const absoluteTargetPath = path.resolve(userRootPath, targetPath || '');
-
-    // Chống Path Traversal
-    if (!absoluteTargetPath.startsWith(userRootPath)) {
+    const absoluteTargetPath = resolveSafeChildPath(userRootPath, targetPath || '');
+    if (!absoluteTargetPath) {
       return cb(new Error('Đường dẫn upload không hợp lệ'), '');
     }
 
@@ -44,12 +54,12 @@ const storage = multer.diskStorage({
   },
   filename: (req, file, cb) => {
     const absoluteTargetPath = (req as any).uploadDestination;
-    let finalName = file.originalname;
+    let finalName = sanitizeFileName(file.originalname);
 
     if (absoluteTargetPath) {
       let counter = 1;
-      const ext = path.extname(file.originalname);
-      const baseName = path.basename(file.originalname, ext);
+      const ext = path.extname(finalName);
+      const baseName = path.basename(finalName, ext);
 
       while (fs.existsSync(path.join(absoluteTargetPath, finalName))) {
         finalName = `${baseName} (${counter})${ext}`;
@@ -57,28 +67,37 @@ const storage = multer.diskStorage({
       }
     } else {
       // Fallback nếu không có absoluteTargetPath
-      finalName = Date.now() + '-' + file.originalname;
+      finalName = `${Date.now()}-${finalName}`;
     }
 
     cb(null, finalName);
   }
 });
 
-// Khởi tạo middleware multer
-const upload = multer({ storage }).single('file');
+// Khởi tạo middleware multer với fileFilter & giới hạn dung lượng chống DoS đĩa
+const upload = multer({
+  storage,
+  limits: { fileSize: MAX_UPLOAD_SIZE_BYTES },
+  fileFilter: (req, file, cb) => {
+    if (isBlockedExecutable(file.originalname)) {
+      return cb(new Error('Định dạng tệp thực thi không được phép tải lên vì lý do bảo mật'));
+    }
+    cb(null, true);
+  },
+}).single('file');
 
 export const uploadData = (req: Request, res: Response) => {
   // Gọi hàm middleware upload bên trong controller để dễ dàng xử lý lỗi
   upload(req, res, function (err) {
     if (err instanceof multer.MulterError) {
-      // Xảy ra lỗi từ phía multer
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: 'Kích thước tệp vượt quá giới hạn tối đa (100 MB)' });
+      }
       return res.status(400).json({ error: 'Lỗi khi upload file', detail: err.message });
     } else if (err) {
-      // Xảy ra lỗi không xác định (ví dụ thiếu username hoặc sai đường dẫn)
       return res.status(400).json({ error: err.message });
     }
 
-    // Sau khi upload thành công, lấy thông tin
     const { username, targetPath } = req.body;
     const file = req.file;
 
@@ -114,11 +133,11 @@ export const updateFileContent = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, filePath, content)' });
     }
 
-    const caller = callerUsername || (req as any).user?.username;
+    const caller = callerUsername || (req as AuthRequest).user?.account;
     if (caller && caller !== username) {
       // Người sửa khác người sở hữu: kiểm tra quyền WRITE qua bảng share_file
       const pool = await connectDB();
-      const normalizedPath = filePath.replace(/\\/g, '/');
+      const normalizedPath = String(filePath).replace(/\\/g, '/');
       const permCheck = await pool.request()
         .input('owner', sql.VarChar(255), username)
         .input('target', sql.VarChar(255), caller)
@@ -138,11 +157,11 @@ export const updateFileContent = async (req: Request, res: Response) => {
       }
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
-    const absoluteFilePath = path.resolve(userRootPath, filePath);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    const absoluteFilePath = userRootPath ? resolveSafeChildPath(userRootPath, filePath) : null;
 
-    if (!absoluteFilePath.startsWith(userRootPath)) {
-      return res.status(400).json({ error: 'Đường dẫn không hợp lệ' });
+    if (!absoluteFilePath || absoluteFilePath === userRootPath) {
+      return res.status(403).json({ error: 'Đường dẫn không hợp lệ' });
     }
 
     if (!fs.existsSync(absoluteFilePath)) {
@@ -172,8 +191,6 @@ export const updateFileContent = async (req: Request, res: Response) => {
 // API tạo folder
 export const createFolder = (req: Request, res: Response) => {
   try {
-    // targetPath: Đường dẫn của thư mục cha (nơi sẽ chứa folder mới)
-    // folderName: Tên thư mục mới muốn tạo bên trong
     const { username, targetPath, folderName } = req.body;
 
     if (!username || !folderName || targetPath === undefined) {
@@ -181,17 +198,16 @@ export const createFolder = (req: Request, res: Response) => {
     }
 
     // Làm sạch tên folder mới để tránh ký tự đặc biệt
-    const safeFolderName = folderName.replace(/[^a-zA-Z0-9_\-\s]/g, '');
+    const safeFolderName = String(folderName).replace(/[^a-zA-Z0-9_\-\s]/g, '').trim();
+    if (!safeFolderName) {
+      return res.status(400).json({ error: 'Tên thư mục không hợp lệ' });
+    }
 
-    // Đường dẫn thư mục gốc của user
-    const userRootPath = path.resolve(__dirname, '../../data', username);
-
-    // Đường dẫn thư mục cha (nơi muốn tạo folder bên trong)
-    // path.resolve sẽ tự động chuẩn hóa các dấu xuyệt và dọn dẹp đường dẫn
-    const absoluteTargetPath = path.resolve(userRootPath, targetPath);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    const absoluteTargetPath = userRootPath ? resolveSafeChildPath(userRootPath, targetPath) : null;
 
     // Chống Path Traversal: Đảm bảo đường dẫn đích phải nằm trong thư mục gốc của user
-    if (!absoluteTargetPath.startsWith(userRootPath)) {
+    if (!userRootPath || !absoluteTargetPath) {
       return res.status(403).json({ error: 'Đường dẫn không hợp lệ' });
     }
 
@@ -234,11 +250,14 @@ export const moveFile = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, sourceFilePath, targetFolderPath)' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    if (!userRootPath) {
+      return res.status(403).json({ error: 'Đường dẫn người dùng không hợp lệ' });
+    }
 
     // Kiểm tra đường dẫn file nguồn
-    const absoluteSourcePath = path.resolve(userRootPath, sourceFilePath);
-    if (!absoluteSourcePath.startsWith(userRootPath)) {
+    const absoluteSourcePath = resolveSafeChildPath(userRootPath, sourceFilePath);
+    if (!absoluteSourcePath || absoluteSourcePath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file nguồn không hợp lệ' });
     }
 
@@ -246,7 +265,7 @@ export const moveFile = (req: Request, res: Response) => {
       return res.status(404).json({ error: 'File nguồn không tồn tại' });
     }
 
-    let absoluteTargetFolderPath = path.resolve(userRootPath, targetFolderPath);
+    let absoluteTargetFolderPath = resolveSafeChildPath(userRootPath, targetFolderPath);
     let fileName = path.basename(absoluteSourcePath);
     let newFilePath = '';
     let metaFilePath = '';
@@ -256,13 +275,17 @@ export const moveFile = (req: Request, res: Response) => {
       metaFilePath = absoluteSourcePath + '.meta.json';
       if (fs.existsSync(metaFilePath)) {
         const meta = JSON.parse(fs.readFileSync(metaFilePath, 'utf8'));
-        const originalPathMeta = meta.originalPath;
-        absoluteTargetFolderPath = path.resolve(userRootPath, path.dirname(originalPathMeta));
-        fileName = path.basename(originalPathMeta);
+        const originalPathMeta = String(meta.originalPath || '');
+        const resolvedRestoreDir = resolveSafeChildPath(userRootPath, path.dirname(originalPathMeta));
+        if (!resolvedRestoreDir) {
+          return res.status(403).json({ error: 'Đường dẫn khôi phục không hợp lệ' });
+        }
+        absoluteTargetFolderPath = resolvedRestoreDir;
+        fileName = sanitizeFileName(path.basename(originalPathMeta));
       } else {
         // Fallback về thư mục gốc nếu không có metadata
         absoluteTargetFolderPath = userRootPath;
-        fileName = fileName.replace(/^\d{13}_/, '');
+        fileName = sanitizeFileName(fileName.replace(/^\d{13}_/, ''));
       }
 
       if (!fs.existsSync(absoluteTargetFolderPath)) {
@@ -280,7 +303,7 @@ export const moveFile = (req: Request, res: Response) => {
       }
     } else {
       // Di chuyển thông thường hoặc vào trash
-      if (!absoluteTargetFolderPath.startsWith(userRootPath)) {
+      if (!absoluteTargetFolderPath) {
         return res.status(403).json({ error: 'Đường dẫn thư mục đích không hợp lệ' });
       }
 
@@ -330,11 +353,14 @@ export const moveFolder = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, sourceFolderPath, targetFolderPath)' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    if (!userRootPath) {
+      return res.status(403).json({ error: 'Đường dẫn người dùng không hợp lệ' });
+    }
 
     // Kiểm tra đường dẫn thư mục nguồn
-    const absoluteSourcePath = path.resolve(userRootPath, sourceFolderPath);
-    if (!absoluteSourcePath.startsWith(userRootPath)) {
+    const absoluteSourcePath = resolveSafeChildPath(userRootPath, sourceFolderPath);
+    if (!absoluteSourcePath) {
       return res.status(403).json({ error: 'Đường dẫn thư mục nguồn không hợp lệ' });
     }
 
@@ -347,7 +373,7 @@ export const moveFolder = (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Thư mục nguồn không tồn tại' });
     }
 
-    let absoluteTargetFolderPath = path.resolve(userRootPath, targetFolderPath);
+    let absoluteTargetFolderPath = resolveSafeChildPath(userRootPath, targetFolderPath);
     let folderName = path.basename(absoluteSourcePath);
     let newFolderPath = '';
     let metaFilePath = '';
@@ -357,12 +383,16 @@ export const moveFolder = (req: Request, res: Response) => {
       metaFilePath = absoluteSourcePath + '.meta.json';
       if (fs.existsSync(metaFilePath)) {
         const meta = JSON.parse(fs.readFileSync(metaFilePath, 'utf8'));
-        const originalPathMeta = meta.originalPath;
-        absoluteTargetFolderPath = path.resolve(userRootPath, path.dirname(originalPathMeta));
-        folderName = path.basename(originalPathMeta);
+        const originalPathMeta = String(meta.originalPath || '');
+        const resolvedRestoreDir = resolveSafeChildPath(userRootPath, path.dirname(originalPathMeta));
+        if (!resolvedRestoreDir) {
+          return res.status(403).json({ error: 'Đường dẫn khôi phục không hợp lệ' });
+        }
+        absoluteTargetFolderPath = resolvedRestoreDir;
+        folderName = sanitizeFileName(path.basename(originalPathMeta));
       } else {
         absoluteTargetFolderPath = userRootPath;
-        folderName = folderName.replace(/^\d{13}_/, '');
+        folderName = sanitizeFileName(folderName.replace(/^\d{13}_/, ''));
       }
 
       if (!fs.existsSync(absoluteTargetFolderPath)) {
@@ -379,7 +409,7 @@ export const moveFolder = (req: Request, res: Response) => {
       }
     } else {
       // Kiểm tra đường dẫn thư mục đích
-      if (!absoluteTargetFolderPath.startsWith(userRootPath)) {
+      if (!absoluteTargetFolderPath) {
         return res.status(403).json({ error: 'Đường dẫn thư mục đích không hợp lệ' });
       }
 
@@ -436,13 +466,17 @@ export const deleteFile = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, filePath)' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    const binUserPath = resolveSafeUserRoot(BIN_ROOT, username);
+    if (!userRootPath || !binUserPath) {
+      return res.status(403).json({ error: 'Đường dẫn người dùng không hợp lệ' });
+    }
 
     // Kiểm tra đường dẫn file
-    const absoluteFilePath = path.resolve(userRootPath, filePath);
+    const absoluteFilePath = resolveSafeChildPath(userRootPath, filePath);
 
     // Chống Path Traversal
-    if (!absoluteFilePath.startsWith(userRootPath)) {
+    if (!absoluteFilePath || absoluteFilePath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
     }
 
@@ -456,7 +490,6 @@ export const deleteFile = (req: Request, res: Response) => {
     }
 
     // Đưa file vào thư mục bin/username thay vì xoá vĩnh viễn
-    const binUserPath = path.resolve(__dirname, '../../bin', username);
     if (!fs.existsSync(binUserPath)) {
       fs.mkdirSync(binUserPath, { recursive: true });
     }
@@ -488,13 +521,17 @@ export const deleteFolder = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, folderPath)' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    const binUserPath = resolveSafeUserRoot(BIN_ROOT, username);
+    if (!userRootPath || !binUserPath) {
+      return res.status(403).json({ error: 'Đường dẫn người dùng không hợp lệ' });
+    }
 
     // Kiểm tra đường dẫn thư mục
-    const absoluteFolderPath = path.resolve(userRootPath, folderPath);
+    const absoluteFolderPath = resolveSafeChildPath(userRootPath, folderPath);
 
     // Chống Path Traversal
-    if (!absoluteFolderPath.startsWith(userRootPath)) {
+    if (!absoluteFolderPath) {
       return res.status(403).json({ error: 'Đường dẫn thư mục không hợp lệ' });
     }
 
@@ -513,7 +550,6 @@ export const deleteFolder = (req: Request, res: Response) => {
     }
 
     // Đưa toàn bộ file trong thư mục (và các thư mục con) vào thùng rác
-    const binUserPath = path.resolve(__dirname, '../../bin', username);
     if (!fs.existsSync(binUserPath)) {
       fs.mkdirSync(binUserPath, { recursive: true });
     }
@@ -560,11 +596,11 @@ export const listDirectory = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, folderPath)' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
-    const absoluteFolderPath = path.resolve(userRootPath, folderPath);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    const absoluteFolderPath = userRootPath ? resolveSafeChildPath(userRootPath, folderPath) : null;
 
     // Chống Path Traversal
-    if (!absoluteFolderPath.startsWith(userRootPath)) {
+    if (!userRootPath || !absoluteFolderPath) {
       return res.status(403).json({ error: 'Đường dẫn thư mục không hợp lệ' });
     }
 
@@ -675,12 +711,10 @@ export const listDirectory = (req: Request, res: Response) => {
 };
 
 // API tải file
-export const downloadFile = async (req: Request, res: Response) => {
+export const downloadFile = async (req: AuthRequest, res: Response) => {
   try {
     const query = req.query ?? {};
     const body = req.body ?? {};
-
-    console.log('[downloadFile] method:', req.method, '| query:', query, '| body keys:', Object.keys(body));
 
     // Lấy dữ liệu từ query (nếu là GET request) hoặc body (nếu là POST request)
     const username = query.username || body.username;
@@ -690,29 +724,27 @@ export const downloadFile = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, filePath)' });
     }
 
-    // Validate username: chỉ cho phép chữ cái, số, dấu gạch dưới, gạch ngang
-    // Ngăn chặn Path Traversal qua username (vd: username="../")
-    const usernameStr = String(username);
-    if (!/^[a-zA-Z0-9_\-]+$/.test(usernameStr)) {
+    const usernameStr = String(username).trim();
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, usernameStr);
+    if (!userRootPath) {
       return res.status(400).json({ error: 'Username không hợp lệ' });
     }
 
     // Lấy callerUsername từ JWT token (đã xác thực qua authenticateToken middleware)
     // Không lấy từ body/query để tránh client tự khai báo danh tính giả
-    const tokenUser = (req as any).user as { id: string | number; account: string } | undefined;
-    const callerUsernameStr = tokenUser?.account ?? '';
+    const callerUsernameStr = getAuthenticatedUsername(req);
 
     if (!callerUsernameStr) {
       return res.status(401).json({ error: 'Không xác định được người dùng từ token' });
     }
 
-    if (callerUsernameStr !== usernameStr) {
+    if (callerUsernameStr.toLowerCase() !== usernameStr.toLowerCase()) {
       // Kiểm tra quyền truy cập qua bảng share_file
       const pool = await connectDB();
       const result = await pool.request()
         .input('ownerUsername', sql.VarChar, usernameStr)
         .input('targetUsername', sql.VarChar, callerUsernameStr)
-        .input('filePath', sql.VarChar, filePath)
+        .input('filePath', sql.VarChar, String(filePath).replace(/\\/g, '/'))
         .query(`
           SELECT 1 FROM share_file sf
           JOIN users owner ON sf.owner_id = owner.id
@@ -727,20 +759,11 @@ export const downloadFile = async (req: Request, res: Response) => {
       }
     }
 
-    // Xây dựng đường dẫn gốc của user từ username đã được validate
-    const dataRoot = path.resolve(__dirname, '../../data');
-    const userRootPath = path.resolve(dataRoot, usernameStr);
-
-    // Đảm bảo userRootPath vẫn nằm trong dataRoot (double-check sau khi validate)
-    if (!userRootPath.startsWith(dataRoot + path.sep) && userRootPath !== dataRoot) {
-      return res.status(403).json({ error: 'Đường dẫn không hợp lệ' });
-    }
-
     // Kiểm tra đường dẫn file
-    const absoluteFilePath = path.resolve(userRootPath, filePath as string);
+    const absoluteFilePath = resolveSafeChildPath(userRootPath, filePath);
 
     // Chống Path Traversal: file phải nằm trong thư mục của user
-    if (!absoluteFilePath.startsWith(userRootPath + path.sep) && absoluteFilePath !== userRootPath) {
+    if (!absoluteFilePath) {
       return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
     }
 
@@ -802,13 +825,11 @@ export const renameFile = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, filePath, newFileName)' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
-
-    // Kiểm tra đường dẫn file
-    const absoluteFilePath = path.resolve(userRootPath, filePath);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    const absoluteFilePath = userRootPath ? resolveSafeChildPath(userRootPath, filePath) : null;
 
     // Chống Path Traversal
-    if (!absoluteFilePath.startsWith(userRootPath)) {
+    if (!userRootPath || !absoluteFilePath || absoluteFilePath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
     }
 
@@ -823,13 +844,19 @@ export const renameFile = (req: Request, res: Response) => {
 
     // Lấy thư mục chứa file hiện tại và tạo đường dẫn mới
     const directoryPath = path.dirname(absoluteFilePath);
-    const safeNewFileName = path.basename(newFileName); // Chỉ lấy phần tên, loại bỏ đường dẫn nếu có
+    const safeNewFileName = sanitizeFileName(newFileName);
 
     if (!safeNewFileName) {
       return res.status(400).json({ error: 'Tên file mới không hợp lệ' });
     }
+    if (isBlockedExecutable(safeNewFileName)) {
+      return res.status(400).json({ error: 'Định dạng tệp thực thi không được phép sử dụng' });
+    }
 
-    const absoluteNewFilePath = path.resolve(directoryPath, safeNewFileName);
+    const absoluteNewFilePath = resolveSafeChildPath(directoryPath, safeNewFileName);
+    if (!absoluteNewFilePath || absoluteNewFilePath === directoryPath) {
+      return res.status(400).json({ error: 'Tên file mới không hợp lệ' });
+    }
 
     if (fs.existsSync(absoluteNewFilePath)) {
       return res.status(400).json({ error: 'Tên file mới đã tồn tại' });
@@ -860,13 +887,11 @@ export const renameFolder = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, folderPath, newFolderName)' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
-
-    // Kiểm tra đường dẫn thư mục
-    const absoluteFolderPath = path.resolve(userRootPath, folderPath);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    const absoluteFolderPath = userRootPath ? resolveSafeChildPath(userRootPath, folderPath) : null;
 
     // Chống Path Traversal
-    if (!absoluteFolderPath.startsWith(userRootPath)) {
+    if (!userRootPath || !absoluteFolderPath) {
       return res.status(403).json({ error: 'Đường dẫn thư mục không hợp lệ' });
     }
 
@@ -886,13 +911,16 @@ export const renameFolder = (req: Request, res: Response) => {
 
     // Lấy thư mục cha chứa thư mục hiện tại và tạo đường dẫn mới
     const directoryPath = path.dirname(absoluteFolderPath);
-    const safeNewFolderName = path.basename(newFolderName); // Chỉ lấy phần tên, loại bỏ đường dẫn nếu có
+    const safeNewFolderName = sanitizeFileName(newFolderName);
 
     if (!safeNewFolderName) {
       return res.status(400).json({ error: 'Tên thư mục mới không hợp lệ' });
     }
 
-    const absoluteNewFolderPath = path.resolve(directoryPath, safeNewFolderName);
+    const absoluteNewFolderPath = resolveSafeChildPath(directoryPath, safeNewFolderName);
+    if (!absoluteNewFolderPath || absoluteNewFolderPath === directoryPath) {
+      return res.status(400).json({ error: 'Tên thư mục mới không hợp lệ' });
+    }
 
     if (fs.existsSync(absoluteNewFolderPath)) {
       return res.status(400).json({ error: 'Tên thư mục mới đã tồn tại' });
@@ -923,7 +951,10 @@ export const searchFiles = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, keyword)' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    if (!userRootPath) {
+      return res.status(403).json({ error: 'Đường dẫn người dùng không hợp lệ' });
+    }
 
     if (!fs.existsSync(userRootPath)) {
       return res.status(404).json({ error: 'Thư mục người dùng không tồn tại' });
@@ -1035,11 +1066,11 @@ export const convertFile = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Định dạng đích không hợp lệ' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
-    const absoluteInputPath = path.resolve(userRootPath, filePath as string);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    const absoluteInputPath = userRootPath ? resolveSafeChildPath(userRootPath, filePath as string) : null;
 
     // Chống Path Traversal
-    if (!absoluteInputPath.startsWith(userRootPath)) {
+    if (!userRootPath || !absoluteInputPath || absoluteInputPath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
     }
 
@@ -1135,18 +1166,18 @@ export const compressFiles = (req: Request, res: Response) => {
     }
 
     // Đảm bảo tên file zip kết thúc bằng .zip
-    const safeZipName = zipName.endsWith('.zip') ? zipName : `${zipName}.zip`;
+    const safeZipName = sanitizeFileName(zipName.endsWith('.zip') ? zipName : `${zipName}.zip`);
 
     // Chống ký tự nguy hiểm trong tên file zip (chỉ cho phép chữ, số, dấu gạch ngang, gạch dưới, dấu chấm, space)
     if (!/^[\w\s\-\.]+\.zip$/i.test(safeZipName)) {
       return res.status(400).json({ error: 'Tên file zip không hợp lệ' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
 
     // Validate targetPath (thư mục chứa file zip đầu ra)
-    const absoluteTargetPath = path.resolve(userRootPath, targetPath);
-    if (!absoluteTargetPath.startsWith(userRootPath)) {
+    const absoluteTargetPath = userRootPath ? resolveSafeChildPath(userRootPath, targetPath) : null;
+    if (!userRootPath || !absoluteTargetPath) {
       return res.status(403).json({ error: 'Đường dẫn targetPath không hợp lệ' });
     }
 
@@ -1161,10 +1192,10 @@ export const compressFiles = (req: Request, res: Response) => {
     let addedCount = 0;
 
     for (const itemPath of items) {
-      const absoluteItemPath = path.resolve(userRootPath, itemPath);
+      const absoluteItemPath = resolveSafeChildPath(userRootPath, itemPath);
 
       // Chống Path Traversal cho từng item
-      if (!absoluteItemPath.startsWith(userRootPath)) {
+      if (!absoluteItemPath || absoluteItemPath === userRootPath) {
         continue; // Bỏ qua item không hợp lệ
       }
 
@@ -1217,11 +1248,11 @@ export const extractFile = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, filePath, extractToPath)' });
     }
 
-    const userRootPath = path.resolve(__dirname, '../../data', username);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
 
     // Validate đường dẫn file zip
-    const absoluteZipPath = path.resolve(userRootPath, filePath);
-    if (!absoluteZipPath.startsWith(userRootPath)) {
+    const absoluteZipPath = userRootPath ? resolveSafeChildPath(userRootPath, filePath) : null;
+    if (!userRootPath || !absoluteZipPath || absoluteZipPath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file zip không hợp lệ' });
     }
 
@@ -1239,9 +1270,21 @@ export const extractFile = (req: Request, res: Response) => {
     }
 
     // Validate đường dẫn đích giải nén
-    const absoluteExtractPath = path.resolve(userRootPath, extractToPath);
-    if (!absoluteExtractPath.startsWith(userRootPath)) {
+    const absoluteExtractPath = resolveSafeChildPath(userRootPath, extractToPath);
+    if (!absoluteExtractPath) {
       return res.status(403).json({ error: 'Đường dẫn giải nén không hợp lệ' });
+    }
+
+    // Chống Zip Slip & chặn giải nén file thực thi nguy hiểm
+    const zip = new AdmZip(absoluteZipPath);
+    for (const entry of zip.getEntries()) {
+      const safeEntryPath = resolveSafeChildPath(absoluteExtractPath, entry.entryName);
+      if (!safeEntryPath) {
+        return res.status(403).json({ error: 'File nén chứa đường dẫn leo thang thư mục (Zip Slip)' });
+      }
+      if (!entry.isDirectory && isBlockedExecutable(entry.entryName)) {
+        return res.status(400).json({ error: `File nén chứa tệp thực thi bị chặn: ${path.basename(entry.entryName)}` });
+      }
     }
 
     // Tạo thư mục đích nếu chưa có
@@ -1250,7 +1293,6 @@ export const extractFile = (req: Request, res: Response) => {
     }
 
     // Thực hiện giải nén (tham số `true` để overwrite nếu có file trùng)
-    const zip = new AdmZip(absoluteZipPath);
     zip.extractAllTo(absoluteExtractPath, true);
 
     // Trả về đường dẫn tương đối của thư mục đích
@@ -1281,7 +1323,7 @@ export const shareFile = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (ownerUsername, targetUsername, filePath)' });
     }
 
-    if (ownerUsername === targetUsername) {
+    if (String(ownerUsername).trim().toLowerCase() === String(targetUsername).trim().toLowerCase()) {
       return res.status(400).json({ error: 'Không thể chia sẻ file cho chính mình' });
     }
 
@@ -1300,9 +1342,9 @@ export const shareFile = async (req: Request, res: Response) => {
     const ownerId: number = ownerResult.recordset[0].id;
 
     // Kiểm tra file thực sự tồn tại trong thư mục của owner
-    const userRootPath = path.resolve(__dirname, '../../data', ownerUsername);
-    const absoluteFilePath = path.resolve(userRootPath, filePath);
-    if (!absoluteFilePath.startsWith(userRootPath)) {
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, ownerUsername);
+    const absoluteFilePath = userRootPath ? resolveSafeChildPath(userRootPath, filePath) : null;
+    if (!userRootPath || !absoluteFilePath || absoluteFilePath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
     }
     if (!fs.existsSync(absoluteFilePath) || !fs.statSync(absoluteFilePath).isFile()) {
@@ -1439,9 +1481,9 @@ export const updateShare = async (req: Request, res: Response) => {
     const targetId: number = targetResult.recordset[0].id;
 
     // Kiểm tra file mới tồn tại trong thư mục của owner
-    const userRootPath = path.resolve(__dirname, '../../data', ownerUsername);
-    const absoluteNewFilePath = path.resolve(userRootPath, newFilePath);
-    if (!absoluteNewFilePath.startsWith(userRootPath)) {
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, ownerUsername);
+    const absoluteNewFilePath = userRootPath ? resolveSafeChildPath(userRootPath, newFilePath) : null;
+    if (!userRootPath || !absoluteNewFilePath || absoluteNewFilePath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file mới không hợp lệ' });
     }
     if (!fs.existsSync(absoluteNewFilePath) || !fs.statSync(absoluteNewFilePath).isFile()) {
@@ -1576,29 +1618,40 @@ export const getSharedToMe = async (req: Request, res: Response) => {
 
 // GET /api/data/file-info?owner=...&path=...
 // Lấy thông tin file sau khi check quyền
-export const getFileInfo = async (req: Request, res: Response) => {
+export const getFileInfo = async (req: AuthRequest, res: Response) => {
   try {
     const ownerUsername = req.query.owner as string;
     const filePath = req.query.path as string;
-    const currentUsername = (req as any).user.username;
+    const currentUsername = getAuthenticatedUsername(req) || (req.query.caller as string) || '';
+
+    if (!currentUsername) {
+      return res.status(401).json({ error: 'Không xác định được người dùng' });
+    }
 
     if (!ownerUsername || !filePath) {
       return res.status(400).json({ error: 'Thiếu owner hoặc path' });
     }
 
+    const ownerRootPath = resolveSafeUserRoot(DATA_ROOT, ownerUsername);
+    const absolutePath = ownerRootPath ? resolveSafeChildPath(ownerRootPath, filePath) : null;
+    if (!ownerRootPath || !absolutePath || absolutePath === ownerRootPath) {
+      return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
+    }
+
     let hasPermission = false;
     let permissionType = '';
 
-    if (ownerUsername === currentUsername) {
+    if (ownerUsername.toLowerCase() === currentUsername.toLowerCase()) {
       hasPermission = true;
       permissionType = 'OWNER';
     } else {
       const pool = await connectDB();
+      const normalizedFilePath = String(filePath).replace(/\\/g, '/');
       // Check share
       const checkResult = await pool.request()
         .input('owner', sql.VarChar(255), ownerUsername)
         .input('target', sql.VarChar(255), currentUsername)
-        .input('file_path', sql.VarChar(255), filePath)
+        .input('file_path', sql.VarChar(255), normalizedFilePath)
         .query(`
           SELECT sf.id, ISNULL(sf.permission, 'READ') AS permission
           FROM share_file sf
@@ -1616,7 +1669,6 @@ export const getFileInfo = async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Không có quyền truy cập file này' });
     }
 
-    const absolutePath = path.resolve(__dirname, '../../data', ownerUsername, filePath);
     if (!fs.existsSync(absolutePath)) {
       return res.status(404).json({ error: 'File không tồn tại' });
     }

@@ -10,9 +10,9 @@ export const generateAccessToken = (user: { id: any; account: string }): string 
   );
 };
 
-export const generateRefreshToken = (user: { id: any }): string => {
+export const generateRefreshToken = (user: { id: any; account?: string }): string => {
   return jwt.sign(
-    { id: user.id },
+    { id: user.id, account: user.account || '' },
     process.env.JWT_SECRET!,
     { expiresIn: (process.env.JWT_REFRESH_EXPIRES || '7d') as any }
   );

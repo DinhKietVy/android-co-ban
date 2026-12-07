@@ -66,7 +66,7 @@ export const sendResetPasswordEmail = async (to: string, resetCode: string) => {
     html: `
       <div style="font-family: Arial, sans-serif; padding: 20px;">
         <h2>Đặt lại mật khẩu</h2>
-        <p>Bạn đã yêu cầu đặt lại mật khẩu. Vui lòng sử dụng mã bên dưới để đổi mật khẩu mới. Mã này sẽ hết hạn trong 15 phút.</p>
+        <p>Bạn đã yêu cầu đặt lại mật khẩu. Vui lòng sử dụng mã bên dưới để đổi mật khẩu mới. Mã này sẽ hết hạn trong 5 phút.</p>
         <h1 style="color: #4CAF50; font-size: 32px; letter-spacing: 5px;">${resetCode}</h1>
         <p>Nếu bạn không yêu cầu, vui lòng bỏ qua email này.</p>
       </div>

@@ -1,6 +1,14 @@
 import { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import {
+  resolveSafeChildPath,
+  resolveSafeUserRoot,
+  sanitizeFileName,
+} from '../utils/pathSecurity';
+
+const BIN_ROOT = path.resolve(__dirname, '../../bin');
+const DATA_ROOT = path.resolve(__dirname, '../../data');
 
 // API lấy danh sách file trong thùng rác
 export const listBinFiles = (req: Request, res: Response) => {
@@ -11,8 +19,10 @@ export const listBinFiles = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username)' });
     }
 
-    // Đường dẫn tới thùng rác của user
-    const binUserPath = path.resolve(__dirname, '../../bin', username);
+    const binUserPath = resolveSafeUserRoot(BIN_ROOT, username);
+    if (!binUserPath) {
+      return res.status(403).json({ error: 'Đường dẫn người dùng không hợp lệ' });
+    }
 
     // Kiểm tra xem thư mục thùng rác đã tồn tại chưa
     if (!fs.existsSync(binUserPath)) {
@@ -68,11 +78,16 @@ export const restoreFile = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, fileName)' });
     }
 
-    const binUserPath = path.resolve(__dirname, '../../bin', username);
-    const absoluteFilePath = path.resolve(binUserPath, fileName);
+    const binUserPath = resolveSafeUserRoot(BIN_ROOT, username);
+    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
+    if (!binUserPath || !userRootPath) {
+      return res.status(403).json({ error: 'Đường dẫn người dùng không hợp lệ' });
+    }
+
+    const absoluteFilePath = resolveSafeChildPath(binUserPath, fileName);
 
     // Chống Path Traversal
-    if (!absoluteFilePath.startsWith(binUserPath)) {
+    if (!absoluteFilePath || absoluteFilePath === binUserPath) {
       return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
     }
 
@@ -86,7 +101,6 @@ export const restoreFile = (req: Request, res: Response) => {
     }
 
     // Thư mục đích: data/username/recover
-    const userRootPath = path.resolve(__dirname, '../../data', username);
     const recoverFolderPath = path.join(userRootPath, 'recover');
 
     // Tạo thư mục recover nếu chưa có
@@ -95,7 +109,7 @@ export const restoreFile = (req: Request, res: Response) => {
     }
 
     // Lọc bỏ tiền tố timestamp (13 số + dấu gạch ngang) nếu có do mình đã thêm lúc xoá
-    const originalName = fileName.replace(/^\d{13}-/, '');
+    const originalName = sanitizeFileName(fileName.replace(/^\d{13}-/, ''));
     let newFilePath = path.join(recoverFolderPath, originalName);
 
     // Xử lý trùng lặp tên file trong thư mục recover
@@ -129,11 +143,14 @@ export const deleteBinFile = (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, fileName)' });
     }
 
-    const binUserPath = path.resolve(__dirname, '../../bin', username);
-    const absoluteFilePath = path.resolve(binUserPath, fileName);
+    const binUserPath = resolveSafeUserRoot(BIN_ROOT, username);
+    if (!binUserPath) {
+      return res.status(403).json({ error: 'Đường dẫn người dùng không hợp lệ' });
+    }
+    const absoluteFilePath = resolveSafeChildPath(binUserPath, fileName);
 
     // Chống Path Traversal
-    if (!absoluteFilePath.startsWith(binUserPath)) {
+    if (!absoluteFilePath || absoluteFilePath === binUserPath) {
       return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
     }
 

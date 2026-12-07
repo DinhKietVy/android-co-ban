@@ -2,35 +2,56 @@
 import rateLimit from "express-rate-limit";
 import type { Request, Response } from "express";
 
-export const rateLimitMiddleware = rateLimit({
-    // Khoảng thời gian giới hạn: 5 phút
-    windowMs: 5 * 60 * 1000,
-
-    // Mỗi IP tối đa 5 request
-    limit: 500,
-
-    // Sử dụng các header Rate Limit tiêu chuẩn
-    standardHeaders: "draft-8",
-
-    // Tắt header cũ X-RateLimit-*
-    legacyHeaders: false,
-
-    // Thông báo mặc định
-    message: {
+const createRateLimitHandler = (message: string) => (req: Request, res: Response) => {
+    res.status(429).json({
         success: false,
-        message: "Too many requests. Please try again later."
-    },
+        statusCode: 429,
+        error: message,
+        message,
+        retryAfter: res.getHeader("Retry-After")
+    });
+};
 
-    // Xử lý khi client vượt quá giới hạn
-    handler: (
-        req: Request,
-        res: Response
-    ) => {
-        res.status(429).json({
-            success: false,
-            statusCode: 429,
-            message: "Too many requests. Please try again later.",
-            retryAfter: res.getHeader("Retry-After")
-        });
-    }
+// Giới hạn chung toàn API chống spam/DoS
+export const rateLimitMiddleware = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    limit: 500,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler: createRateLimitHandler("Too many requests. Please try again later.")
+});
+
+// Chống Brute-force đăng nhập: khóa tạm 15 phút nếu sai quá 5 lần
+export const loginRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    skipSuccessfulRequests: true,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler: createRateLimitHandler(
+        "Bạn đã đăng nhập sai quá 5 lần. Vui lòng thử lại sau 15 phút."
+    )
+});
+
+// Chống spam gửi OTP quên mật khẩu: tối đa 1 lần / 60 giây
+export const forgotPasswordRateLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 1,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler: createRateLimitHandler(
+        "Vui lòng đợi 60 giây trước khi yêu cầu gửi lại mã OTP."
+    )
+});
+
+// Chống vét cạn mã OTP 6 chữ số (2FA / Reset Password)
+export const otpVerifyRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    skipSuccessfulRequests: true,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler: createRateLimitHandler(
+        "Bạn đã thử mã OTP sai quá nhiều lần. Vui lòng thử lại sau 15 phút."
+    )
 });
