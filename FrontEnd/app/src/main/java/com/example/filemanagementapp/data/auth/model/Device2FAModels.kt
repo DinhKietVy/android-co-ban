@@ -22,5 +22,9 @@ data class TrustedDevicesResponse(
 
 sealed interface LoginOutcome {
     data class Authenticated(val user: LoginUser) : LoginOutcome
-    data class OtpRequired(val tempToken: String, val message: String) : LoginOutcome
+    data class OtpRequired(
+        val tempToken: String,
+        val message: String,
+        val email: String? = null
+    ) : LoginOutcome
 }

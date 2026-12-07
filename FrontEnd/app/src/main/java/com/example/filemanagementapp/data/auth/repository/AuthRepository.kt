@@ -29,7 +29,7 @@ class AuthRepository(
     private val authApiService: AuthApiService,
     private val gson: Gson
 ) {
-    suspend fun syncGoogleUser(googleUser: LoginUser): Result<LoginUser> =
+    suspend fun syncGoogleUser(googleUser: LoginUser, idToken: String): Result<LoginOutcome> =
         withContext(Dispatchers.IO) {
             try {
                 val normalizedUsername = (googleUser.email ?: googleUser.username)
@@ -40,15 +40,31 @@ class AuthRepository(
                         username = normalizedUsername,
                         email = googleUser.email,
                         displayName = googleUser.displayName,
-                        googleUid = googleUser.id
+                        googleUid = googleUser.id,
+                        idToken = idToken,
+                        deviceFingerprint = DeviceFingerprintProvider.getFingerprint()
                     )
                 )
+                if (response.isSuccessful) {
+                    val body = response.body()
+                    if (body?.requireOTP == true && !body.tempToken.isNullOrBlank()) {
+                        return@withContext Result.success(
+                            LoginOutcome.OtpRequired(
+                                tempToken = body.tempToken,
+                                message = body.message.orEmpty(),
+                                email = body.email
+                            )
+                        )
+                    }
+                }
                 response.toAuthResult(defaultErrorMessage = "Dong bo tai khoan Google that bai")
                     .map { backendUser ->
-                        backendUser.copy(
-                            displayName = googleUser.displayName,
-                            email = googleUser.email,
-                            provider = AuthProvider.GOOGLE
+                        LoginOutcome.Authenticated(
+                            backendUser.copy(
+                                displayName = googleUser.displayName,
+                                email = googleUser.email,
+                                provider = AuthProvider.GOOGLE
+                            )
                         )
                     }
             } catch (ioException: IOException) {
@@ -102,7 +118,8 @@ class AuthRepository(
                         return@withContext Result.success(
                             LoginOutcome.OtpRequired(
                                 tempToken = body.tempToken,
-                                message = body.message.orEmpty()
+                                message = body.message.orEmpty(),
+                                email = body.email
                             )
                         )
                     }

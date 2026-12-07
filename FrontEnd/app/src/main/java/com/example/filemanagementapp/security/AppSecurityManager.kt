@@ -9,8 +9,10 @@ import com.example.filemanagementapp.data.local.profile.AppSecuritySettings
 import com.example.filemanagementapp.data.local.profile.SettingsPreferencesRepository
 import com.example.filemanagementapp.login.LoginActivity
 import com.example.filemanagementapp.password.ForgotPasswordActivity
+import com.example.filemanagementapp.preview.FilePreviewActivity
 import com.example.filemanagementapp.register.RegisterActivity
 import com.example.filemanagementapp.splash.SplashActivity
+import com.example.filemanagementapp.vault.SecureVaultActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,8 +48,16 @@ object AppSecurityManager : Application.ActivityLifecycleCallbacks {
         needsBiometricUnlock = false
     }
 
+    private fun shouldApplyScreenSecurity(activity: Activity): Boolean {
+        if (activity is SecureVaultActivity) return true
+        if (activity is FilePreviewActivity) {
+            return activity.intent?.getBooleanExtra(FilePreviewActivity.EXTRA_IS_VAULT_PREVIEW, false) == true
+        }
+        return false
+    }
+
     private fun applyScreenSecurity(activity: Activity) {
-        if (currentSettings.screenSecurityEnabled) {
+        if (currentSettings.screenSecurityEnabled && shouldApplyScreenSecurity(activity)) {
             activity.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             activity.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)

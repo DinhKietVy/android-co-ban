@@ -84,6 +84,123 @@ const issueAuthCookies = (
   });
 };
 
+interface GoogleTokenInfo {
+  sub: string;
+  email: string;
+  email_verified?: string | boolean;
+  name?: string;
+  aud?: string;
+  iss?: string;
+  exp?: string | number;
+}
+
+const verifyGoogleIdToken = async (idToken: string): Promise<GoogleTokenInfo> => {
+  const response = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+    { signal: AbortSignal.timeout(10000) }
+  );
+  if (!response.ok) {
+    throw new Error('Google ID token khong hop le hoac da het han');
+  }
+  const payload = (await response.json()) as GoogleTokenInfo;
+  const emailVerified = payload.email_verified === true || payload.email_verified === 'true';
+  if (!payload.sub || !payload.email || !emailVerified) {
+    throw new Error('Tai khoan Google chua xac minh email');
+  }
+  const allowedIssuers = new Set(['https://accounts.google.com', 'accounts.google.com']);
+  if (payload.iss && !allowedIssuers.has(payload.iss)) {
+    throw new Error('Nguon cap Google ID token khong hop le');
+  }
+  if (payload.exp && Number(payload.exp) * 1000 <= Date.now()) {
+    throw new Error('Google ID token da het han');
+  }
+  const expectedClientId = process.env.GOOGLE_CLIENT_ID;
+  if (expectedClientId && payload.aud !== expectedClientId) {
+    throw new Error('Google ID token khong khop Client ID cua ung dung');
+  }
+  return payload;
+};
+
+const handleDevice2FAOrIssueCookies = async (
+  req: Request,
+  res: Response,
+  pool: sql.ConnectionPool,
+  user: { id: number; username: string; full_name?: string; fullName?: string; email: string },
+  deviceFingerprint: unknown,
+  successMessage: string,
+  successStatus = 200
+) => {
+  const fingerprint = normalizeFingerprint(deviceFingerprint);
+  const ipAddress = getClientIP(req);
+  const deviceName = parseDeviceName(req.headers['user-agent']);
+
+  if (fingerprint) {
+    const deviceResult = await pool.request()
+      .input('user_id', sql.Int, user.id)
+      .input('fingerprint', sql.VarChar(64), fingerprint)
+      .query(`
+        SELECT id FROM trusted_devices
+        WHERE user_id = @user_id AND fingerprint = @fingerprint
+      `);
+
+    if (deviceResult.recordset.length > 0) {
+      await pool.request()
+        .input('user_id', sql.Int, user.id)
+        .input('fingerprint', sql.VarChar(64), fingerprint)
+        .input('ip_address', sql.VarChar(45), ipAddress)
+        .query(`
+          UPDATE trusted_devices
+          SET last_used_at = GETDATE(), ip_address = @ip_address
+          WHERE user_id = @user_id AND fingerprint = @fingerprint
+        `);
+
+      issueAuthCookies(res, { id: user.id, username: user.username });
+      return res.status(successStatus).json({
+        message: successMessage,
+        requireOTP: false,
+        data: {
+          id: user.id,
+          username: user.username,
+          fullName: user.fullName ?? user.full_name,
+          email: user.email,
+        },
+      });
+    }
+  }
+
+  const otpCode = crypto.randomInt(100000, 1000000).toString();
+  const otpExpiry = new Date(Date.now() + 10 * 60 * 1000);
+  const tempToken = crypto.randomBytes(32).toString('hex');
+
+  await pool.request()
+    .input('user_id', sql.Int, user.id)
+    .query('DELETE FROM device_otp_pending WHERE user_id = @user_id');
+
+  await pool.request()
+    .input('user_id', sql.Int, user.id)
+    .input('fingerprint', sql.VarChar(64), fingerprint || 'unknown')
+    .input('device_name', sql.NVarChar(255), deviceName)
+    .input('ip_address', sql.VarChar(45), ipAddress)
+    .input('otp_code', sql.VarChar(10), otpCode)
+    .input('otp_expires_at', sql.DateTime, otpExpiry)
+    .input('temp_token', sql.VarChar(64), tempToken)
+    .query(`
+      INSERT INTO device_otp_pending
+        (user_id, fingerprint, device_name, ip_address, otp_code, otp_expires_at, temp_token)
+      VALUES
+        (@user_id, @fingerprint, @device_name, @ip_address, @otp_code, @otp_expires_at, @temp_token)
+    `);
+
+  await sendNewDeviceOTPEmail(user.email, otpCode, deviceName, ipAddress);
+
+  return res.status(200).json({
+    message: 'Thiet bi chua duoc xac minh. Ma OTP da duoc gui den email cua ban.',
+    requireOTP: true,
+    tempToken,
+    email: user.email,
+  });
+};
+
 export const createUser = async (req: Request, res: Response) => {
   try {
     const { username, fullName, email, password } = req.body;
@@ -155,78 +272,15 @@ export const login = async (req: Request, res: Response) => {
     }
 
     // ── 2FA: Kiểm tra thiết bị ───────────────────────────────────────────────
-    const fingerprint = normalizeFingerprint(deviceFingerprint);
-    const ipAddress = getClientIP(req);
-    const deviceName = parseDeviceName(req.headers['user-agent']);
-
-    if (fingerprint) {
-      // Kiểm tra thiết bị đã được tin tưởng chưa
-      const deviceResult = await pool.request()
-        .input('user_id', sql.Int, user.id)
-        .input('fingerprint', sql.VarChar(64), fingerprint)
-        .query(`
-          SELECT id FROM trusted_devices
-          WHERE user_id = @user_id AND fingerprint = @fingerprint
-        `);
-
-      if (deviceResult.recordset.length > 0) {
-        // Thiết bị đã tin tưởng → cập nhật last_used_at và login bình thường
-        await pool.request()
-          .input('user_id', sql.Int, user.id)
-          .input('fingerprint', sql.VarChar(64), fingerprint)
-          .input('ip_address', sql.VarChar(45), ipAddress)
-          .query(`
-            UPDATE trusted_devices
-            SET last_used_at = GETDATE(), ip_address = @ip_address
-            WHERE user_id = @user_id AND fingerprint = @fingerprint
-          `);
-
-        issueAuthCookies(res, { id: user.id, username: user.username });
-        return res.status(200).json({
-          message: 'Dang nhap thanh cong',
-          requireOTP: false,
-          data: {
-            id: user.id,
-            username: user.username,
-            fullName: user.full_name,
-            email: user.email,
-          },
-        });
-      }
-    }
-
-    // Thiết bị lạ (fingerprint không có hoặc chưa tin tưởng) → gửi OTP
-    const otpCode = crypto.randomInt(100000, 1000000).toString();
-    const otpExpiry = new Date(Date.now() + 10 * 60 * 1000); // 10 phút
-    const tempToken = crypto.randomBytes(32).toString('hex');
-
-    // Xóa OTP cũ chưa dùng của user này (nếu có) để tránh tích tụ
-    await pool.request()
-      .input('user_id', sql.Int, user.id)
-      .query(`DELETE FROM device_otp_pending WHERE user_id = @user_id`);
-
-    await pool.request()
-      .input('user_id', sql.Int, user.id)
-      .input('fingerprint', sql.VarChar(64), fingerprint || 'unknown')
-      .input('device_name', sql.NVarChar(255), deviceName)
-      .input('ip_address', sql.VarChar(45), ipAddress)
-      .input('otp_code', sql.VarChar(10), otpCode)
-      .input('otp_expires_at', sql.DateTime, otpExpiry)
-      .input('temp_token', sql.VarChar(64), tempToken)
-      .query(`
-        INSERT INTO device_otp_pending
-          (user_id, fingerprint, device_name, ip_address, otp_code, otp_expires_at, temp_token)
-        VALUES
-          (@user_id, @fingerprint, @device_name, @ip_address, @otp_code, @otp_expires_at, @temp_token)
-      `);
-
-    await sendNewDeviceOTPEmail(user.email, otpCode, deviceName, ipAddress);
-
-    return res.status(200).json({
-      message: 'Thiet bi chua duoc xac minh. Ma OTP da duoc gui den email cua ban.',
-      requireOTP: true,
-      tempToken,
-    });
+    return await handleDevice2FAOrIssueCookies(
+      req,
+      res,
+      pool,
+      user,
+      deviceFingerprint,
+      'Dang nhap thanh cong',
+      200
+    );
   } catch (error: any) {
     return res.status(500).json({ error: 'Loi may chu', detail: error.message });
   }
@@ -234,14 +288,21 @@ export const login = async (req: Request, res: Response) => {
 
 export const googleAuth = async (req: Request, res: Response) => {
   try {
-    const { username, email, displayName, googleUid } = req.body;
-    const normalizedUsername = normalizeIdentifier(username || email);
-    const normalizedEmail = normalizeIdentifier(email || `${normalizedUsername}@google.local`);
-    const normalizedFullName = String(displayName || normalizedUsername).trim();
-
-    if (!normalizedUsername || !googleUid) {
-      return res.status(400).json({ error: 'Thieu thong tin bat buoc (username/email, googleUid)' });
+    const { idToken, displayName, deviceFingerprint } = req.body;
+    if (!idToken || typeof idToken !== 'string') {
+      return res.status(400).json({ error: 'Thieu Google ID token de xac thuc' });
     }
+
+    let tokenInfo: GoogleTokenInfo;
+    try {
+      tokenInfo = await verifyGoogleIdToken(idToken);
+    } catch (verifyError: any) {
+      return res.status(401).json({ error: verifyError.message || 'Xac thuc Google token that bai' });
+    }
+
+    const normalizedEmail = normalizeIdentifier(tokenInfo.email);
+    const normalizedUsername = normalizedEmail;
+    const normalizedFullName = String(tokenInfo.name || displayName || normalizedUsername).trim();
 
     const pool = await connectDB();
     const existingUserResult = await pool.request()
@@ -256,14 +317,15 @@ export const googleAuth = async (req: Request, res: Response) => {
     const existingUser = existingUserResult.recordset[0];
     if (existingUser) {
       ensureUserFolder(existingUser.username);
-      issueAuthCookies(res, {
-        id: existingUser.id,
-        username: existingUser.username,
-      });
-      return res.status(200).json({
-        message: 'Dang nhap Google thanh cong',
-        data: existingUser,
-      });
+      return await handleDevice2FAOrIssueCookies(
+        req,
+        res,
+        pool,
+        existingUser,
+        deviceFingerprint,
+        'Dang nhap Google thanh cong',
+        200
+      );
     }
 
     const generatedPassword = crypto.randomBytes(32).toString('hex');
@@ -291,20 +353,15 @@ export const googleAuth = async (req: Request, res: Response) => {
 
     const insertedUser = insertedUserResult.recordset[0];
     ensureUserFolder(insertedUser.username);
-    issueAuthCookies(res, {
-      id: insertedUser.id,
-      username: insertedUser.username,
-    });
-
-    return res.status(201).json({
-      message: 'Tao tai khoan Google thanh cong',
-      data: insertedUser,
-      meta: {
-        email,
-        displayName,
-        googleUid,
-      },
-    });
+    return await handleDevice2FAOrIssueCookies(
+      req,
+      res,
+      pool,
+      insertedUser,
+      deviceFingerprint,
+      'Tao tai khoan Google thanh cong',
+      201
+    );
   } catch (error: any) {
     if (error.number === 2627) {
       return res.status(400).json({ error: 'Tai khoan hoac email da ton tai' });

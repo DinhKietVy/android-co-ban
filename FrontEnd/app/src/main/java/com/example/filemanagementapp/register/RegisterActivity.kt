@@ -17,6 +17,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.filemanagementapp.R
+import com.example.filemanagementapp.login.DeviceOtpDialogHelper
 import com.example.filemanagementapp.login.LoginActivity
 import com.example.filemanagementapp.data.auth.network.AuthNetworkModule
 import com.example.filemanagementapp.data.auth.repository.AuthRepository
@@ -213,6 +214,16 @@ class RegisterActivity : AppCompatActivity() {
 
             is RegisterEvent.ShowMessage -> {
                 Toast.makeText(this, event.message.asString(this), Toast.LENGTH_LONG).show()
+            }
+
+            is RegisterEvent.ShowDeviceOtpDialog -> {
+                DeviceOtpDialogHelper.show(
+                    activity = this,
+                    tempToken = event.tempToken,
+                    serverMessage = event.message,
+                    email = event.email,
+                    onVerify = viewModel::verifyDeviceOtp
+                )
             }
         }
     }

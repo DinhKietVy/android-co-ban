@@ -69,8 +69,19 @@ export const createPublicLink = async (req: AuthRequest, res: Response): Promise
 
         const ownerUsername = userResult.recordset[0].username;
         const userRoot = resolveSafeUserRoot(DATA_DIR, ownerUsername);
-        const absolutePath = resolveSafeChildPath(DATA_DIR, filePath);
-        if (!userRoot || !absolutePath || (absolutePath !== userRoot && !absolutePath.startsWith(userRoot + path.sep))) {
+        if (!userRoot) {
+            res.status(403).json({ error: 'Khong co quyen chia se file nay' });
+            return;
+        }
+
+        const cleanInputPath = String(filePath).replace(/\\/g, '/').replace(/^\/+/, '');
+        const hasOwnerPrefix =
+            cleanInputPath === ownerUsername || cleanInputPath.startsWith(ownerUsername + '/');
+        const absolutePath = hasOwnerPrefix
+            ? resolveSafeChildPath(DATA_DIR, cleanInputPath)
+            : resolveSafeChildPath(userRoot, cleanInputPath);
+
+        if (!absolutePath || (absolutePath !== userRoot && !absolutePath.startsWith(userRoot + path.sep))) {
             res.status(403).json({ error: 'Khong co quyen chia se file nay' });
             return;
         }

@@ -383,7 +383,7 @@ class SecureVaultActivity : AppCompatActivity() {
                         previewUrl = contentUri.toString(),
                         isImagePreviewable = item.mimeType?.startsWith("image/") == true,
                         aiAnalyzed = false,
-                        tags = listOf("AES-256-GCM")
+                        tags = emptyList()
                     )
                     startActivity(
                         FilePreviewActivity.newIntent(
@@ -391,9 +391,10 @@ class SecureVaultActivity : AppCompatActivity() {
                             item = explorerItem,
                             username = "vault",
                             analyzedImagePath = null,
-                            ocrText = "SHA-256: ${item.sha256Checksum}",
-                            aiTags = listOf("AES-256-GCM"),
-                            showAiPanel = false
+                            ocrText = "",
+                            aiTags = emptyList(),
+                            showAiPanel = false,
+                            isVaultPreview = true
                         )
                     )
                 }
@@ -462,8 +463,8 @@ private class VaultAdapter(
         holder.tvName.text = item.originalName
         val sizeText = Formatter.formatShortFileSize(context, item.originalSize)
         val dateText = dateFormatter.format(Date(item.createdAt))
-        holder.tvMeta.text = "$sizeText • $dateText • AES-256-GCM"
-        holder.tvChecksum.text = "SHA-256: ${item.sha256Checksum.take(16)}…"
+        holder.tvMeta.text = "$sizeText • $dateText"
+        holder.tvChecksum.visibility = View.GONE
         holder.itemView.setOnClickListener { onItemClick(item) }
         holder.btnDelete.setOnClickListener { onDeleteClick(item) }
     }

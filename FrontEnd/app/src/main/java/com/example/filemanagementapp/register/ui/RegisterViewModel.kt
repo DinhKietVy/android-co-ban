@@ -4,8 +4,10 @@ import android.util.Patterns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.filemanagementapp.data.auth.model.LoginOutcome
 import com.example.filemanagementapp.data.auth.model.LoginUser
 import com.example.filemanagementapp.data.auth.repository.AuthRepository
+import com.example.filemanagementapp.login.google.GoogleSignInResult
 import com.example.filemanagementapp.util.UiText
 import com.example.filemanagementapp.R
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -26,6 +28,9 @@ class RegisterViewModel(
 
     private val _events = MutableSharedFlow<RegisterEvent>()
     val events: SharedFlow<RegisterEvent> = _events.asSharedFlow()
+
+    private var pendingOtpEmail: String? = null
+    private var pendingOtpMessage: String = ""
 
     fun onFullNameChanged(value: String) {
         _uiState.update { it.copy(fullName = value, fullNameError = null) }
@@ -181,13 +186,29 @@ class RegisterViewModel(
         }
     }
 
-    fun onGoogleRegisterFinished(result: Result<LoginUser>) {
+    fun onGoogleRegisterFinished(result: Result<GoogleSignInResult>) {
         viewModelScope.launch {
             _uiState.update { it.copy(isGoogleLoading = false) }
-            result.onSuccess { user ->
-                authRepository.syncGoogleUser(user)
-                    .onSuccess { syncedUser ->
-                        _events.emit(RegisterEvent.NavigateToMain(syncedUser))
+            result.onSuccess { signInResult ->
+                val user = signInResult.user
+                authRepository.syncGoogleUser(user, signInResult.idToken)
+                    .onSuccess { outcome ->
+                        when (outcome) {
+                            is LoginOutcome.Authenticated -> {
+                                _events.emit(RegisterEvent.NavigateToMain(outcome.user))
+                            }
+                            is LoginOutcome.OtpRequired -> {
+                                pendingOtpEmail = outcome.email ?: user.email
+                                pendingOtpMessage = outcome.message
+                                _events.emit(
+                                    RegisterEvent.ShowDeviceOtpDialog(
+                                        tempToken = outcome.tempToken,
+                                        message = outcome.message,
+                                        email = outcome.email ?: user.email
+                                    )
+                                )
+                            }
+                        }
                     }
                     .onFailure { throwable ->
                         _events.emit(
@@ -204,6 +225,53 @@ class RegisterViewModel(
                             ?: UiText.StringResource(R.string.error_auth_google_sign_in_failed)
                     )
                 )
+            }
+        }
+    }
+
+    fun verifyDeviceOtp(tempToken: String, otpCode: String, trustDevice: Boolean) {
+        val trimmedCode = otpCode.trim()
+        if (trimmedCode.length != 6) {
+            viewModelScope.launch {
+                _events.emit(RegisterEvent.ShowMessage(UiText.StringResource(R.string.login_otp_invalid_length)))
+                _events.emit(
+                    RegisterEvent.ShowDeviceOtpDialog(
+                        tempToken = tempToken,
+                        message = pendingOtpMessage,
+                        email = pendingOtpEmail
+                    )
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isGoogleLoading = true) }
+            authRepository.verifyDeviceOtp(
+                tempToken = tempToken,
+                otpCode = trimmedCode,
+                trustDevice = trustDevice
+            ).onSuccess { user ->
+                _uiState.update { it.copy(isGoogleLoading = false) }
+                _events.emit(RegisterEvent.NavigateToMain(user))
+            }.onFailure { throwable ->
+                _uiState.update { it.copy(isGoogleLoading = false) }
+                val errorMsg = throwable.message ?: ""
+                _events.emit(
+                    RegisterEvent.ShowMessage(
+                        if (errorMsg.isNotBlank()) UiText.DynamicString(errorMsg)
+                        else UiText.StringResource(R.string.login_otp_verify_failed)
+                    )
+                )
+                if (!errorMsg.contains("het han", ignoreCase = true)) {
+                    _events.emit(
+                        RegisterEvent.ShowDeviceOtpDialog(
+                            tempToken = tempToken,
+                            message = pendingOtpMessage,
+                            email = pendingOtpEmail
+                        )
+                    )
+                }
             }
         }
     }

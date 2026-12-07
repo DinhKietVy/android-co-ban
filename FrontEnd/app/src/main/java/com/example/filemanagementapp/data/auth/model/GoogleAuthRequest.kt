@@ -4,5 +4,7 @@ data class GoogleAuthRequest(
     val username: String,
     val email: String? = null,
     val displayName: String? = null,
-    val googleUid: String
+    val googleUid: String,
+    val idToken: String,
+    val deviceFingerprint: String? = null
 )

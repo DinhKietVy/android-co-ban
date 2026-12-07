@@ -1110,7 +1110,7 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
             }
         }
         
-        var isRestricted = item.previewUrl.isNullOrEmpty()
+        var isRestricted = true
         
         val btnCopyLink = view.findViewById<View>(R.id.btnCopyLink)
         btnCopyLink.setOnClickListener {
@@ -1148,10 +1148,17 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
         
         btnChangeGeneralAccess.setOnClickListener { anchor ->
             val popupView = layoutInflater.inflate(R.layout.popup_general_access, null)
+            popupView.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val popupWidth = popupView.measuredWidth
+            val popupHeight = popupView.measuredHeight
+
             val popupWindow = android.widget.PopupWindow(
                 popupView,
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                popupWidth,
+                popupHeight,
                 true
             )
             popupWindow.elevation = 8f
@@ -1191,11 +1198,6 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
                         val password = etPassword.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
                         val isOneTime = cbOneTime.isChecked
 
-                        isRestricted = false
-                        generalAccessTitle.text = getString(R.string.share_general_anyone_with_link)
-                        generalAccessSubtitle.text = getString(R.string.share_general_anyone_with_link_desc)
-                        generalAccessIcon.setImageResource(R.drawable.ic_link)
-
                         viewModel.createPublicLink(
                             item = item,
                             expiresIn = expiresIn,
@@ -1203,6 +1205,10 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
                             isOneTime = isOneTime
                         ) { token ->
                             if (!token.isNullOrEmpty()) {
+                                isRestricted = false
+                                generalAccessTitle.text = getString(R.string.share_general_anyone_with_link)
+                                generalAccessSubtitle.text = getString(R.string.share_general_anyone_with_link_desc)
+                                generalAccessIcon.setImageResource(R.drawable.ic_link)
                                 android.widget.Toast.makeText(
                                     requireContext(),
                                     getString(R.string.share_toast_public_success),
@@ -1215,7 +1221,18 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
                     .show()
             }
 
-            popupWindow.showAsDropDown(anchor, 0, 8)
+            val anchorLoc = IntArray(2)
+            anchor.getLocationOnScreen(anchorLoc)
+            val screenHeight = resources.displayMetrics.heightPixels
+            val marginPx = (8 * resources.displayMetrics.density).toInt()
+            val spaceBelow = screenHeight - (anchorLoc[1] + anchor.height)
+            val yOffset = if (spaceBelow < popupHeight + marginPx * 2) {
+                -(anchor.height + popupHeight + marginPx)
+            } else {
+                marginPx
+            }
+            val xOffset = anchor.width - popupWidth
+            popupWindow.showAsDropDown(anchor, xOffset, yOffset)
         }
         
         bottomSheet.show()

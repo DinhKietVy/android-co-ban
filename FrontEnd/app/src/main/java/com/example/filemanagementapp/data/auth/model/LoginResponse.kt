@@ -4,6 +4,7 @@ data class LoginResponse(
     val message: String? = null,
     val requireOTP: Boolean? = null,
     val tempToken: String? = null,
+    val email: String? = null,
     val data: UserDto? = null
 )
 

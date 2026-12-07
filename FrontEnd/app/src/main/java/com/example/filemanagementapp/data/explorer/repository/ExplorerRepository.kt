@@ -547,7 +547,15 @@ class ExplorerRepository(
             if (response.isSuccessful) {
                 Result.success(response.body()?.token ?: "")
             } else {
-                Result.failure(Exception("Không thể tạo liên kết công khai"))
+                val errorText = response.errorBody()?.string()
+                val parsed = runCatching {
+                    gson.fromJson(errorText, Map::class.java)
+                }.getOrNull()
+                val serverMsg = (parsed?.get("error") ?: parsed?.get("message"))?.toString()
+                Result.failure(
+                    Exception(serverMsg?.takeIf { it.isNotBlank() }
+                        ?: "Không thể tạo liên kết công khai (${response.code()})")
+                )
             }
         } catch (e: Exception) {
             Result.failure(Exception(e.message ?: "Lỗi kết nối"))

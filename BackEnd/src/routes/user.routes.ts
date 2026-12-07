@@ -103,7 +103,7 @@ router.post('/', createUser);
  *       500:
  *         description: Lỗi máy chủ
  */
-router.post('/google-auth', googleAuth);
+router.post('/google-auth', loginRateLimiter, googleAuth);
 
 /**
  * @swagger

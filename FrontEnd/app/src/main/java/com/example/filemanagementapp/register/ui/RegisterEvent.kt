@@ -8,4 +8,9 @@ sealed interface RegisterEvent {
     data class ShowMessage(val message: UiText) : RegisterEvent
     data class NavigateToLogin(val username: String) : RegisterEvent
     data class NavigateToMain(val user: LoginUser) : RegisterEvent
+    data class ShowDeviceOtpDialog(
+        val tempToken: String,
+        val message: String,
+        val email: String? = null
+    ) : RegisterEvent
 }

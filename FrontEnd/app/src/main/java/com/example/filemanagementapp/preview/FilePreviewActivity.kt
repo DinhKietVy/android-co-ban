@@ -823,6 +823,7 @@ class FilePreviewActivity : AppCompatActivity() {
         private const val EXTRA_OCR_TEXT = "extra_ocr_text"
         private const val EXTRA_AI_TAGS = "extra_ai_tags"
         private const val EXTRA_SHOW_AI_PANEL = "extra_show_ai_panel"
+        const val EXTRA_IS_VAULT_PREVIEW = "extra_is_vault_preview"
 
         fun newIntent(
             context: Context,
@@ -831,7 +832,8 @@ class FilePreviewActivity : AppCompatActivity() {
             analyzedImagePath: String?,
             ocrText: String?,
             aiTags: List<String>,
-            showAiPanel: Boolean = false
+            showAiPanel: Boolean = false,
+            isVaultPreview: Boolean = false
         ): Intent {
             val extension = item.name.substringAfterLast('.', "").trim().uppercase()
             val filteredAiTags = aiTags.filter { 
@@ -849,6 +851,7 @@ class FilePreviewActivity : AppCompatActivity() {
                 putExtra(EXTRA_OCR_TEXT, ocrText)
                 putStringArrayListExtra(EXTRA_AI_TAGS, ArrayList(filteredAiTags))
                 putExtra(EXTRA_SHOW_AI_PANEL, showAiPanel)
+                putExtra(EXTRA_IS_VAULT_PREVIEW, isVaultPreview)
             }
         }
     }

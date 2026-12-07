@@ -12,10 +12,20 @@
         android:id="@+id/otpDialogMessage"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="16dp"
+        android:layout_marginBottom="8dp"
         android:text="@string/login_otp_dialog_message"
         android:textColor="@color/profile_text_secondary"
         android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/otpSentEmail"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="16dp"
+        android:textColor="@color/profile_primary"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
 
     <com.google.android.material.textfield.TextInputLayout
         android:id="@+id/otpInputLayout"

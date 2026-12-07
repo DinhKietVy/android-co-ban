@@ -1,5 +1,6 @@
 package com.example.filemanagementapp.preview
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
@@ -214,6 +215,7 @@ class PhotoEditorActivity : AppCompatActivity() {
             .show()
     }
 
+    @SuppressLint("MissingPermission")
     private fun saveImage() {
         val saveSettings = SaveSettings.Builder()
             .setClearViewsEnabled(true)

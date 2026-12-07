@@ -205,34 +205,15 @@ class LoginActivity : AppCompatActivity() {
             }
 
             is LoginEvent.ShowDeviceOtpDialog -> {
-                showDeviceOtpDialog(event.tempToken, event.message)
-            }
-        }
-    }
-
-    private fun showDeviceOtpDialog(tempToken: String, serverMessage: String) {
-        val dialogView = layoutInflater.inflate(R.layout.dialog_device_otp, null)
-        val messageView = dialogView.findViewById<TextView>(R.id.otpDialogMessage)
-        val otpEditText = dialogView.findViewById<TextInputEditText>(R.id.otpEditText)
-        val trustCheckbox = dialogView.findViewById<MaterialCheckBox>(R.id.trustDeviceCheckbox)
-
-        if (serverMessage.isNotBlank()) {
-            messageView.text = serverMessage
-        }
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.login_otp_dialog_title)
-            .setView(dialogView)
-            .setCancelable(false)
-            .setPositiveButton(R.string.login_otp_verify_button) { _, _ ->
-                viewModel.verifyDeviceOtp(
-                    tempToken = tempToken,
-                    otpCode = otpEditText.text?.toString().orEmpty(),
-                    trustDevice = trustCheckbox.isChecked
+                DeviceOtpDialogHelper.show(
+                    activity = this,
+                    tempToken = event.tempToken,
+                    serverMessage = event.message,
+                    email = event.email,
+                    onVerify = viewModel::verifyDeviceOtp
                 )
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
     }
 
     private fun loginWithGoogle() {

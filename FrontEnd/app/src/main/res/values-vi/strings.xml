@@ -726,6 +726,7 @@
     <!-- Device 2FA & Trusted Devices -->
     <string name="login_otp_dialog_title">Xác minh thiết bị mới</string>
     <string name="login_otp_dialog_message">Mã xác minh 6 chữ số đã được gửi tới email của bạn. Vui lòng nhập mã bên dưới.</string>
+    <string name="login_otp_sent_to_email">Đã gửi tới: %1$s</string>
     <string name="login_otp_hint">Mã OTP 6 chữ số</string>
     <string name="login_otp_trust_device">Tin tưởng thiết bị này</string>
     <string name="login_otp_verify_button">Xác minh</string>
@@ -754,7 +755,7 @@
     <string name="security_biometric_desc">Yêu cầu xác thực vân tay hoặc khuôn mặt khi mở ứng dụng</string>
     <string name="security_biometric_unavailable">Thiết bị chưa cài đặt hoặc không hỗ trợ xác thực sinh trắc học.</string>
     <string name="security_screen_title">Bảo vệ màn hình &amp; Recent Apps</string>
-    <string name="security_screen_desc">Chặn chụp/quay màn hình và tự động che nội dung trong Recent Apps (FLAG_SECURE)</string>
+    <string name="security_screen_desc">Chặn chụp/quay màn hình và che nội dung trong Recent Apps cho Két sắt &amp; tệp Két sắt</string>
     <string name="security_device_integrity_title">Trạng thái toàn vẹn thiết bị</string>
     <string name="security_integrity_safe">Thiết bị an toàn (không phát hiện Root hoặc Giả lập)</string>
     <string name="security_integrity_emulator">Đang chạy trên môi trường Giả lập</string>
@@ -774,13 +775,13 @@
 
     <!-- Secure Vault -->
     <string name="vault_title">Két sắt an toàn (Secure Vault)</string>
-    <string name="vault_subtitle_security">AES-256-GCM • PBKDF2 • Android Keystore • SHA-256</string>
+    <string name="vault_subtitle_security">Tệp tin được mã hóa và bảo vệ riêng tư trên thiết bị</string>
     <string name="vault_empty">Két sắt đang trống.\nNhấn + để mã hóa và lưu trữ tài liệu mật.</string>
     <string name="vault_add_file">Thêm tệp vào Két sắt</string>
     <string name="vault_blocked_title">Từ chối truy cập</string>
     <string name="vault_blocked_rooted_message">Không thể mở Két sắt trên thiết bị đã Root nhằm bảo vệ khóa mã hóa và tài liệu mật của bạn.</string>
     <string name="vault_setup_pin_title">Thiết lập mã PIN Két sắt</string>
-    <string name="vault_setup_pin_desc">Tạo mã PIN (tối thiểu 4 số) để dẫn xuất khóa PBKDF2 kết hợp với chip phần cứng Android Keystore.</string>
+    <string name="vault_setup_pin_desc">Tạo mã PIN (tối thiểu 4 số) để khóa và bảo vệ các tài liệu mật trong Két sắt.</string>
     <string name="vault_setup_confirm">Tạo Két sắt</string>
     <string name="vault_unlock_pin_title">Mở khóa Két sắt</string>
     <string name="vault_unlock_pin_desc">Nhập mã PIN Két sắt để giải mã và xem tài liệu mật.</string>
@@ -804,10 +805,10 @@
     <string name="dlp_move_to_vault_title">Phát hiện tài liệu nhạy cảm</string>
     <string name="dlp_move_to_vault_message">AI phát hiện dữ liệu nhạy cảm (%1$s) trong \"%2$s\". Bạn có muốn mã hóa và đưa vào Két sắt an toàn không?</string>
     <string name="dlp_move_to_vault_action">Đưa vào Két sắt</string>
-    <string name="dlp_preupload_warning_message">DLP phát hiện dữ liệu nhạy cảm (%1$s) trong \"%2$s\" trước khi tải lên. Bạn có muốn đưa vào Két sắt an toàn không?</string>
+    <string name="dlp_preupload_warning_message">Phát hiện dữ liệu nhạy cảm (%1$s) trong \"%2$s\" trước khi tải lên. Bạn có muốn đưa vào Két sắt an toàn không?</string>
     <string name="dlp_upload_anyway">Vẫn tải lên</string>
-    <string name="security_e2ee_title">Mã hóa tệp đầu cuối (E2EE)</string>
-    <string name="security_e2ee_desc">Mã hóa AES-256-GCM (.enc) kèm SHA-256 checksum trước khi tải tệp lên máy chủ</string>
+    <string name="security_e2ee_title">Mã hóa tệp đầu cuối</string>
+    <string name="security_e2ee_desc">Tự động mã hóa và kiểm tra toàn vẹn tệp trước khi tải lên máy chủ</string>
 
     <!-- Public Link Password & One-Time -->
     <string name="share_link_options_title">Tùy chọn bảo mật liên kết</string>

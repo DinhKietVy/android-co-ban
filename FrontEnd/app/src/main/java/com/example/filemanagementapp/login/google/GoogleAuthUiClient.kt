@@ -22,12 +22,17 @@ import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.tasks.await
 
+data class GoogleSignInResult(
+    val user: LoginUser,
+    val idToken: String
+)
+
 class GoogleAuthUiClient(
     private val context: Context,
     private val credentialManager: CredentialManager = CredentialManager.create(context),
     private val firebaseAuth: FirebaseAuth = FirebaseAuth.getInstance()
 ) {
-    suspend fun signIn(): Result<LoginUser> {
+    suspend fun signIn(): Result<GoogleSignInResult> {
         val serverClientId = resolveServerClientId()
             ?: return Result.failure(
                 IllegalStateException("Google Sign-In chưa được cấu hình. Thiếu OAuth web client id trong Firebase.")
@@ -49,18 +54,22 @@ class GoogleAuthUiClient(
             }
             
             val googleIdTokenCredential = extractGoogleIdTokenCredential(result!!)
-            val authCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+            val idToken = googleIdTokenCredential.idToken
+            val authCredential = GoogleAuthProvider.getCredential(idToken, null)
             val authResult = firebaseAuth.signInWithCredential(authCredential).await()
             val firebaseUser = authResult.user
                 ?: throw IllegalStateException("Firebase không trả về thông tin người dùng")
 
-            LoginUser(
-                id = firebaseUser.uid,
-                username = firebaseUser.displayName ?: firebaseUser.email ?: "google_user",
-                displayName = firebaseUser.displayName,
-                email = firebaseUser.email,
-                provider = AuthProvider.GOOGLE,
-                avatarUrl = firebaseUser.photoUrl?.toString()
+            GoogleSignInResult(
+                user = LoginUser(
+                    id = firebaseUser.uid,
+                    username = firebaseUser.displayName ?: firebaseUser.email ?: "google_user",
+                    displayName = firebaseUser.displayName,
+                    email = firebaseUser.email,
+                    provider = AuthProvider.GOOGLE,
+                    avatarUrl = firebaseUser.photoUrl?.toString()
+                ),
+                idToken = idToken
             )
         }.recoverCatching { throwable ->
             throw Exception(toReadableError(throwable))

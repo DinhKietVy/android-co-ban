@@ -7,6 +7,7 @@ import com.example.filemanagementapp.data.auth.local.LoginPreferencesRepository
 import com.example.filemanagementapp.data.auth.model.LoginOutcome
 import com.example.filemanagementapp.data.auth.model.LoginUser
 import com.example.filemanagementapp.data.auth.repository.AuthRepository
+import com.example.filemanagementapp.login.google.GoogleSignInResult
 import com.example.filemanagementapp.util.UiText
 import com.example.filemanagementapp.R
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -28,6 +29,10 @@ class LoginViewModel(
 
     private val _events = MutableSharedFlow<LoginEvent>()
     val events: SharedFlow<LoginEvent> = _events.asSharedFlow()
+
+    private var pendingOtpEmail: String? = null
+    private var pendingOtpMessage: String = ""
+    private var pendingGoogleAvatarUrl: String? = null
 
     init {
         observeSavedPreferences()
@@ -107,11 +112,15 @@ class LoginViewModel(
                             _events.emit(LoginEvent.NavigateToMain(outcome.user))
                         }
                         is LoginOutcome.OtpRequired -> {
+                            pendingOtpEmail = outcome.email
+                            pendingOtpMessage = outcome.message
+                            pendingGoogleAvatarUrl = null
                             _uiState.update { it.copy(isLoginLoading = false) }
                             _events.emit(
                                 LoginEvent.ShowDeviceOtpDialog(
                                     tempToken = outcome.tempToken,
-                                    message = outcome.message
+                                    message = outcome.message,
+                                    email = outcome.email
                                 )
                             )
                         }
@@ -145,7 +154,8 @@ class LoginViewModel(
                 _events.emit(
                     LoginEvent.ShowDeviceOtpDialog(
                         tempToken = tempToken,
-                        message = ""
+                        message = pendingOtpMessage,
+                        email = pendingOtpEmail
                     )
                 )
             }
@@ -159,7 +169,10 @@ class LoginViewModel(
                 otpCode = trimmedCode,
                 trustDevice = trustDevice
             ).onSuccess { user ->
-                persistRememberMe(_uiState.value.username.trim())
+                persistRememberMe(
+                    username = pendingOtpEmail ?: _uiState.value.username.trim(),
+                    avatarUrl = pendingGoogleAvatarUrl
+                )
                 _uiState.update { it.copy(isLoginLoading = false) }
                 _events.emit(LoginEvent.NavigateToMain(user))
             }.onFailure { throwable ->
@@ -175,7 +188,8 @@ class LoginViewModel(
                     _events.emit(
                         LoginEvent.ShowDeviceOtpDialog(
                             tempToken = tempToken,
-                            message = ""
+                            message = pendingOtpMessage,
+                            email = pendingOtpEmail
                         )
                     )
                 }
@@ -193,17 +207,34 @@ class LoginViewModel(
         }
     }
 
-    fun onGoogleLoginFinished(result: Result<LoginUser>) {
+    fun onGoogleLoginFinished(result: Result<GoogleSignInResult>) {
         viewModelScope.launch {
             _uiState.update { it.copy(isGoogleLoading = false) }
-            result.onSuccess { user ->
-                authRepository.syncGoogleUser(user)
-                    .onSuccess { syncedUser ->
-                        persistRememberMe(
-                            username = syncedUser.email ?: syncedUser.username,
-                            avatarUrl = user.avatarUrl // We use the original user's avatarUrl because syncedUser comes from backend and might not have it
-                        )
-                        _events.emit(LoginEvent.NavigateToMain(syncedUser))
+            result.onSuccess { signInResult ->
+                val user = signInResult.user
+                authRepository.syncGoogleUser(user, signInResult.idToken)
+                    .onSuccess { outcome ->
+                        when (outcome) {
+                            is LoginOutcome.Authenticated -> {
+                                persistRememberMe(
+                                    username = outcome.user.email ?: outcome.user.username,
+                                    avatarUrl = user.avatarUrl
+                                )
+                                _events.emit(LoginEvent.NavigateToMain(outcome.user))
+                            }
+                            is LoginOutcome.OtpRequired -> {
+                                pendingOtpEmail = outcome.email ?: user.email
+                                pendingOtpMessage = outcome.message
+                                pendingGoogleAvatarUrl = user.avatarUrl
+                                _events.emit(
+                                    LoginEvent.ShowDeviceOtpDialog(
+                                        tempToken = outcome.tempToken,
+                                        message = outcome.message,
+                                        email = outcome.email ?: user.email
+                                    )
+                                )
+                            }
+                        }
                     }
                     .onFailure { throwable ->
                         _events.emit(

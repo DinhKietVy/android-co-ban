@@ -726,6 +726,7 @@
     <!-- Device 2FA & Trusted Devices -->
     <string name="login_otp_dialog_title">Verify New Device</string>
     <string name="login_otp_dialog_message">A 6-digit verification code has been sent to your email. Please enter it below.</string>
+    <string name="login_otp_sent_to_email">Sent to: %1$s</string>
     <string name="login_otp_hint">6-digit OTP code</string>
     <string name="login_otp_trust_device">Trust this device</string>
     <string name="login_otp_verify_button">Verify</string>
@@ -754,7 +755,7 @@
     <string name="security_biometric_desc">Require fingerprint or face authentication when opening the app</string>
     <string name="security_biometric_unavailable">Biometric authentication is not set up or unavailable on this device.</string>
     <string name="security_screen_title">Screen &amp; Recent Apps Protection</string>
-    <string name="security_screen_desc">Block screenshots, screen recording, and hide app preview in Recent Apps (FLAG_SECURE)</string>
+    <string name="security_screen_desc">Block screenshots, screen recording, and hide preview in Recent Apps for Secure Vault &amp; Vault files</string>
     <string name="security_device_integrity_title">Device Integrity</string>
     <string name="security_integrity_safe">Secure device (no root or emulator detected)</string>
     <string name="security_integrity_emulator">Emulator environment detected</string>
@@ -774,13 +775,13 @@
 
     <!-- Secure Vault -->
     <string name="vault_title">Secure Vault</string>
-    <string name="vault_subtitle_security">AES-256-GCM • PBKDF2 • Android Keystore • SHA-256</string>
+    <string name="vault_subtitle_security">Your files are encrypted and protected on this device</string>
     <string name="vault_empty">Your Secure Vault is empty.\nTap + to encrypt and store sensitive documents.</string>
     <string name="vault_add_file">Add file to Secure Vault</string>
     <string name="vault_blocked_title">Access Blocked</string>
     <string name="vault_blocked_rooted_message">Secure Vault cannot be opened on a rooted device to protect your encryption keys and sensitive files.</string>
     <string name="vault_setup_pin_title">Set Up Vault PIN</string>
-    <string name="vault_setup_pin_desc">Create a PIN (at least 4 digits) to derive your encryption key with PBKDF2 and Android Keystore.</string>
+    <string name="vault_setup_pin_desc">Create a PIN (at least 4 digits) to lock and protect your confidential files in the Vault.</string>
     <string name="vault_setup_confirm">Create Vault</string>
     <string name="vault_unlock_pin_title">Unlock Secure Vault</string>
     <string name="vault_unlock_pin_desc">Enter your Vault PIN to decrypt and access your documents.</string>
@@ -804,10 +805,10 @@
     <string name="dlp_move_to_vault_title">Sensitive Document Detected</string>
     <string name="dlp_move_to_vault_message">AI detected sensitive data (%1$s) in \"%2$s\". Would you like to encrypt and store it in Secure Vault?</string>
     <string name="dlp_move_to_vault_action">Move to Vault</string>
-    <string name="dlp_preupload_warning_message">DLP detected sensitive data (%1$s) in \"%2$s\" before upload. Store it in Secure Vault instead?</string>
+    <string name="dlp_preupload_warning_message">Sensitive data (%1$s) was detected in \"%2$s\" before upload. Store it in Secure Vault instead?</string>
     <string name="dlp_upload_anyway">Upload Anyway</string>
-    <string name="security_e2ee_title">End-to-End File Encryption (E2EE)</string>
-    <string name="security_e2ee_desc">Encrypt files with AES-256-GCM (.enc) and SHA-256 checksum before uploading to server</string>
+    <string name="security_e2ee_title">End-to-End File Encryption</string>
+    <string name="security_e2ee_desc">Automatically encrypt and verify file integrity before uploading to the server</string>
 
     <!-- Public Link Password & One-Time -->
     <string name="share_link_options_title">Public Link Security</string>
