@@ -1,8 +1,12 @@
+import { authenticateToken } from '../middleware/auth';
 import { Router } from 'express';
 import { listBinFiles, restoreFile, deleteBinFile } from '../controllers/bin.controller';
 
 
 const router = Router();
+
+// All data endpoints, including future additions, require a valid session.
+router.use(authenticateToken);
 
 /**
  * @swagger

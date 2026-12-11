@@ -1,19 +1,19 @@
 import { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { DATA_ROOT, BIN_ROOT } from '../config/storage';
+import { requireOwnerUsername, sendDataError } from '../utils/dataAccess';
 import {
   resolveSafeChildPath,
   resolveSafeUserRoot,
   sanitizeFileName,
 } from '../utils/pathSecurity';
 
-const BIN_ROOT = path.resolve(__dirname, '../../bin');
-const DATA_ROOT = path.resolve(__dirname, '../../data');
 
 // API lấy danh sách file trong thùng rác
 export const listBinFiles = (req: Request, res: Response) => {
   try {
-    const { username } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
 
     if (!username) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username)' });
@@ -65,14 +65,15 @@ export const listBinFiles = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error);
   }
 };
 
 // API khôi phục file từ thùng rác vào thư mục recover
 export const restoreFile = (req: Request, res: Response) => {
   try {
-    const { username, fileName } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { fileName } = req.body ?? {};
 
     if (!username || !fileName) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, fileName)' });
@@ -130,14 +131,15 @@ export const restoreFile = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error);
   }
 };
 
 // API xoá vĩnh viễn 1 file trong thùng rác
 export const deleteBinFile = (req: Request, res: Response) => {
   try {
-    const { username, fileName } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { fileName } = req.body ?? {};
 
     if (!username || !fileName) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, fileName)' });
@@ -175,6 +177,6 @@ export const deleteBinFile = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error);
   }
 };

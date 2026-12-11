@@ -10,26 +10,40 @@ import libre from 'libreoffice-convert';
 import util from 'util';
 import AdmZip from 'adm-zip';
 import { AuthRequest } from '../types';
+import { DATA_ROOT, BIN_ROOT } from '../config/storage';
 import {
-  getAuthenticatedUsername,
+  authorizeFileAccess,
+  DataAccessError,
+  requireAuthenticatedUsername,
+  requireOwnerUsername,
+  resolveDataFile,
+  sendDataError,
+} from '../utils/dataAccess';
+import {
   isBlockedExecutable,
   resolveSafeChildPath,
   resolveSafeUserRoot,
   sanitizeFileName,
 } from '../utils/pathSecurity';
 
-const DATA_ROOT = path.resolve(__dirname, '../../data');
-const BIN_ROOT = path.resolve(__dirname, '../../bin');
 const MAX_UPLOAD_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB
 
 // Cấu hình storage cho multer
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     // LƯU Ý: Phía client (frontend) cần gửi 'username' và 'targetPath' TRƯỚC trường 'file' trong form-data
-    const { username, targetPath } = req.body;
+    const { targetPath } = req.body;
 
-    if (!username) {
+    if (!req.body.username) {
       return cb(new Error('Thiếu username trong request body (hoặc không được gửi trước file)'), '');
+    }
+
+    // Authorize before multer creates any directory or writes the upload.
+    let username: string;
+    try {
+      username = requireOwnerUsername(req, req.body.username);
+    } catch (error) {
+      return cb(error as Error, '');
     }
 
     const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
@@ -87,8 +101,16 @@ const upload = multer({
 }).single('file');
 
 export const uploadData = (req: Request, res: Response) => {
+  try {
+    requireAuthenticatedUsername(req);
+  } catch (error) {
+    return sendDataError(res, error);
+  }
   // Gọi hàm middleware upload bên trong controller để dễ dàng xử lý lỗi
   upload(req, res, function (err) {
+    if (err instanceof DataAccessError) {
+      return sendDataError(res, err);
+    }
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(413).json({ error: 'Kích thước tệp vượt quá giới hạn tối đa (100 MB)' });
@@ -98,11 +120,23 @@ export const uploadData = (req: Request, res: Response) => {
       return res.status(400).json({ error: err.message });
     }
 
-    const { username, targetPath } = req.body;
+    const { targetPath } = req.body;
     const file = req.file;
 
-    if (!username) {
-      return res.status(400).json({ error: 'Thiếu username' });
+    let username: string;
+    try {
+      // Recheck after multipart parsing: duplicate/late username fields must
+      // not turn a rejected upload into a successful request.
+      username = requireOwnerUsername(req, req.body?.username);
+    } catch (error) {
+      if (file) {
+        try {
+          fs.unlinkSync(file.path);
+        } catch (cleanupError) {
+          console.error('Không thể dọn dẹp upload bị từ chối', cleanupError);
+        }
+      }
+      return sendDataError(res, error);
     }
 
     if (!file) {
@@ -127,41 +161,16 @@ export const uploadData = (req: Request, res: Response) => {
 // API cập nhật nội dung file (Ghi đè)
 export const updateFileContent = async (req: Request, res: Response) => {
   try {
-    const { username, filePath, content, callerUsername } = req.body;
-
-    if (!username || !filePath || content === undefined) {
-      return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, filePath, content)' });
+    const { username, filePath, content } = req.body ?? {};
+    requireAuthenticatedUsername(req);
+    if (!username || !filePath || typeof content !== 'string') {
+      return res.status(400).json({ error: 'Cần username, filePath và nội dung dạng chuỗi' });
     }
-
-    const caller = callerUsername || (req as AuthRequest).user?.account;
-    if (caller && caller !== username) {
-      // Người sửa khác người sở hữu: kiểm tra quyền WRITE qua bảng share_file
-      const pool = await connectDB();
-      const normalizedPath = String(filePath).replace(/\\/g, '/');
-      const permCheck = await pool.request()
-        .input('owner', sql.VarChar(255), username)
-        .input('target', sql.VarChar(255), caller)
-        .input('file_path', sql.VarChar(255), normalizedPath)
-        .query(`
-          SELECT sf.permission
-          FROM share_file sf
-          INNER JOIN users o ON sf.owner_id = o.id
-          INNER JOIN users t ON sf.target_id = t.id
-          WHERE o.username = @owner AND t.username = @target AND sf.file_path = @file_path
-        `);
-      if (permCheck.recordset.length === 0) {
-        return res.status(403).json({ error: 'File này chưa được chia sẻ với bạn' });
-      }
-      if (permCheck.recordset[0].permission !== 'WRITE') {
-        return res.status(403).json({ error: 'Bạn chỉ có quyền xem (READ), không thể chỉnh sửa file này' });
-      }
-    }
-
-    const userRootPath = resolveSafeUserRoot(DATA_ROOT, username);
-    const absoluteFilePath = userRootPath ? resolveSafeChildPath(userRootPath, filePath) : null;
-
-    if (!absoluteFilePath || absoluteFilePath === userRootPath) {
-      return res.status(403).json({ error: 'Đường dẫn không hợp lệ' });
+    const { userRootPath, absoluteFilePath } = await authorizeFileAccess(
+      req, DATA_ROOT, username, filePath, 'WRITE',
+    );
+    if (absoluteFilePath === userRootPath) {
+      return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
     }
 
     if (!fs.existsSync(absoluteFilePath)) {
@@ -183,15 +192,15 @@ export const updateFileContent = async (req: Request, res: Response) => {
       }
     });
   } catch (error: any) {
-    console.error('Error updating file content:', error);
-    return res.status(500).json({ error: 'Lỗi server khi cập nhật file', detail: error.message });
+    return sendDataError(res, error, 'Lỗi server khi cập nhật file');
   }
 };
 
 // API tạo folder
 export const createFolder = (req: Request, res: Response) => {
   try {
-    const { username, targetPath, folderName } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { targetPath, folderName } = req.body ?? {};
 
     if (!username || !folderName || targetPath === undefined) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, targetPath, folderName)' });
@@ -237,14 +246,15 @@ export const createFolder = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 // API di chuyển file
 export const moveFile = (req: Request, res: Response) => {
   try {
-    const { username, sourceFilePath, targetFolderPath } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { sourceFilePath, targetFolderPath } = req.body ?? {};
 
     if (!username || sourceFilePath === undefined || targetFolderPath === undefined) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, sourceFilePath, targetFolderPath)' });
@@ -341,13 +351,14 @@ export const moveFile = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 export const moveFolder = (req: Request, res: Response) => {
   try {
-    const { username, sourceFolderPath, targetFolderPath } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { sourceFolderPath, targetFolderPath } = req.body ?? {};
 
     if (!username || sourceFolderPath === undefined || targetFolderPath === undefined) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, sourceFolderPath, targetFolderPath)' });
@@ -453,14 +464,15 @@ export const moveFolder = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 // API xoá file
 export const deleteFile = (req: Request, res: Response) => {
   try {
-    const { username, filePath } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { filePath } = req.body ?? {};
 
     if (!username || filePath === undefined) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, filePath)' });
@@ -508,14 +520,15 @@ export const deleteFile = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 // API xoá thư mục (xoá đệ quy toàn bộ thư mục con và file bên trong)
 export const deleteFolder = (req: Request, res: Response) => {
   try {
-    const { username, folderPath } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { folderPath } = req.body ?? {};
 
     if (!username || folderPath === undefined) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, folderPath)' });
@@ -583,14 +596,15 @@ export const deleteFolder = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 // API lấy danh sách dữ liệu (files và thư mục con)
 export const listDirectory = (req: Request, res: Response) => {
   try {
-    const { username, folderPath } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { folderPath } = req.body ?? {};
 
     if (!username || folderPath === undefined) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, folderPath)' });
@@ -706,13 +720,14 @@ export const listDirectory = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 // API tải file
 export const downloadFile = async (req: AuthRequest, res: Response) => {
   try {
+    requireAuthenticatedUsername(req);
     const query = req.query ?? {};
     const body = req.body ?? {};
 
@@ -724,48 +739,9 @@ export const downloadFile = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, filePath)' });
     }
 
-    const usernameStr = String(username).trim();
-    const userRootPath = resolveSafeUserRoot(DATA_ROOT, usernameStr);
-    if (!userRootPath) {
-      return res.status(400).json({ error: 'Username không hợp lệ' });
-    }
-
-    // Lấy callerUsername từ JWT token (đã xác thực qua authenticateToken middleware)
-    // Không lấy từ body/query để tránh client tự khai báo danh tính giả
-    const callerUsernameStr = getAuthenticatedUsername(req);
-
-    if (!callerUsernameStr) {
-      return res.status(401).json({ error: 'Không xác định được người dùng từ token' });
-    }
-
-    if (callerUsernameStr.toLowerCase() !== usernameStr.toLowerCase()) {
-      // Kiểm tra quyền truy cập qua bảng share_file
-      const pool = await connectDB();
-      const result = await pool.request()
-        .input('ownerUsername', sql.VarChar, usernameStr)
-        .input('targetUsername', sql.VarChar, callerUsernameStr)
-        .input('filePath', sql.VarChar, String(filePath).replace(/\\/g, '/'))
-        .query(`
-          SELECT 1 FROM share_file sf
-          JOIN users owner ON sf.owner_id = owner.id
-          JOIN users target ON sf.target_id = target.id
-          WHERE owner.username = @ownerUsername
-            AND target.username = @targetUsername
-            AND sf.file_path = @filePath
-        `);
-
-      if (result.recordset.length === 0) {
-        return res.status(403).json({ error: 'Bạn không có quyền tải file này (không được chia sẻ)' });
-      }
-    }
-
-    // Kiểm tra đường dẫn file
-    const absoluteFilePath = resolveSafeChildPath(userRootPath, filePath);
-
-    // Chống Path Traversal: file phải nằm trong thư mục của user
-    if (!absoluteFilePath) {
-      return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
-    }
+    const { absoluteFilePath, permission } = await authorizeFileAccess(
+      req, DATA_ROOT, username, filePath, 'READ',
+    );
 
     if (!fs.existsSync(absoluteFilePath)) {
       return res.status(404).json({ error: 'File không tồn tại' });
@@ -773,24 +749,40 @@ export const downloadFile = async (req: AuthRequest, res: Response) => {
 
     // Tải file hoặc thư mục về máy người dùng
     if (fs.statSync(absoluteFilePath).isDirectory()) {
+      // Shares grant an exact file, never recursive access to a directory.
+      if (permission !== 'OWNER') {
+        return res.status(403).json({ error: 'Không có quyền tải thư mục của người dùng khác' });
+      }
       // Nếu là thư mục, nén thành file zip tạm thời và gửi về
       const zip = new AdmZip();
       zip.addLocalFolder(absoluteFilePath);
 
       const os = require('os');
-      const tempZipPath = path.join(os.tmpdir(), `${Date.now()}_${path.basename(absoluteFilePath)}.zip`);
+      const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'data-download-'));
+      const tempZipPath = path.join(tempDirectory, 'download.zip');
+      const cleanup = () => {
+        fs.rmSync(tempZipPath, { force: true });
+        fs.rmdirSync(tempDirectory);
+      };
 
-      zip.writeZip(tempZipPath);
-
-      return res.download(tempZipPath, `${path.basename(absoluteFilePath)}.zip`, (err) => {
-        if (err) {
-          console.error('Lỗi khi gửi file zip:', err);
-        }
-        // Xóa file zip tạm sau khi gửi xong (hoặc có lỗi)
-        if (fs.existsSync(tempZipPath)) {
-          fs.unlinkSync(tempZipPath);
-        }
-      });
+      // Each response owns a unique temporary directory. Timestamp + basename
+      // can collide when different accounts download same-named folders.
+      try {
+        zip.writeZip(tempZipPath);
+        return res.download(tempZipPath, `${path.basename(absoluteFilePath)}.zip`, (err) => {
+          try {
+            cleanup();
+          } catch (cleanupError) {
+            console.error('Không thể dọn dẹp file zip tạm', cleanupError);
+          }
+          if (err && !res.headersSent) {
+            res.status(500).json({ error: 'Lỗi trong quá trình truyền file' });
+          }
+        });
+      } catch (error) {
+        cleanup();
+        throw error;
+      }
     } else {
       // Đảm bảo đây là file
       if (!fs.statSync(absoluteFilePath).isFile()) {
@@ -809,9 +801,8 @@ export const downloadFile = async (req: AuthRequest, res: Response) => {
     }
 
   } catch (error: any) {
-    console.error('[downloadFile] Lỗi 500:', error);
     if (!res.headersSent) {
-      return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+      return sendDataError(res, error, 'Lỗi máy chủ');
     }
   }
 };
@@ -819,7 +810,8 @@ export const downloadFile = async (req: AuthRequest, res: Response) => {
 // API đổi tên file
 export const renameFile = (req: Request, res: Response) => {
   try {
-    const { username, filePath, newFileName } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { filePath, newFileName } = req.body ?? {};
 
     if (!username || !filePath || !newFileName) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, filePath, newFileName)' });
@@ -874,14 +866,15 @@ export const renameFile = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 // API đổi tên thư mục
 export const renameFolder = (req: Request, res: Response) => {
   try {
-    const { username, folderPath, newFolderName } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { folderPath, newFolderName } = req.body ?? {};
 
     if (!username || !folderPath || !newFolderName) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, folderPath, newFolderName)' });
@@ -938,14 +931,15 @@ export const renameFolder = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 // API tìm kiếm file/thư mục theo tên
 export const searchFiles = (req: Request, res: Response) => {
   try {
-    const { username, keyword } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { keyword } = req.body ?? {};
 
     if (!username || !keyword) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (username, keyword)' });
@@ -1009,7 +1003,7 @@ export const searchFiles = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
@@ -1051,7 +1045,8 @@ const generateUniqueOutputPath = (dir: string, baseName: string, ext: string): s
 
 export const convertFile = async (req: Request, res: Response) => {
   try {
-    const { username, filePath, targetFormat } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { filePath, targetFormat } = req.body ?? {};
 
     // --- Validate đầu vào ---
     if (!username || !filePath || !targetFormat) {
@@ -1149,7 +1144,7 @@ export const convertFile = async (req: Request, res: Response) => {
 
   } catch (error: any) {
     // Dọn dẹp file output nếu quá trình convert thất bại giữa chừng
-    return res.status(500).json({ error: 'Lỗi trong quá trình chuyển đổi', detail: error.message });
+    return sendDataError(res, error, 'Lỗi trong quá trình chuyển đổi');
   }
 };
 
@@ -1158,7 +1153,8 @@ export const convertFile = async (req: Request, res: Response) => {
 // =====================================================================
 export const compressFiles = (req: Request, res: Response) => {
   try {
-    const { username, targetPath, zipName, items } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { targetPath, zipName, items } = req.body ?? {};
 
     // Validate đầu vào
     if (!username || targetPath === undefined || !zipName || !Array.isArray(items) || items.length === 0) {
@@ -1232,7 +1228,7 @@ export const compressFiles = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ khi nén file', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ khi nén file');
   }
 };
 
@@ -1241,7 +1237,8 @@ export const compressFiles = (req: Request, res: Response) => {
 // =====================================================================
 export const extractFile = (req: Request, res: Response) => {
   try {
-    const { username, filePath, extractToPath } = req.body;
+    const username = requireOwnerUsername(req, req.body?.username);
+    const { filePath, extractToPath } = req.body ?? {};
 
     // Validate đầu vào
     if (!username || !filePath || extractToPath === undefined) {
@@ -1306,7 +1303,7 @@ export const extractFile = (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ khi giải nén file', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ khi giải nén file');
   }
 };
 
@@ -1317,7 +1314,8 @@ export const extractFile = (req: Request, res: Response) => {
 // POST /api/data/share — Thêm bản ghi chia sẻ
 export const shareFile = async (req: Request, res: Response) => {
   try {
-    const { ownerUsername, targetUsername, filePath, permission } = req.body;
+    const ownerUsername = requireOwnerUsername(req, req.body?.ownerUsername);
+    const { targetUsername, filePath, permission } = req.body ?? {};
 
     if (!ownerUsername || !targetUsername || !filePath) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (ownerUsername, targetUsername, filePath)' });
@@ -1342,9 +1340,8 @@ export const shareFile = async (req: Request, res: Response) => {
     const ownerId: number = ownerResult.recordset[0].id;
 
     // Kiểm tra file thực sự tồn tại trong thư mục của owner
-    const userRootPath = resolveSafeUserRoot(DATA_ROOT, ownerUsername);
-    const absoluteFilePath = userRootPath ? resolveSafeChildPath(userRootPath, filePath) : null;
-    if (!userRootPath || !absoluteFilePath || absoluteFilePath === userRootPath) {
+    const { userRootPath, absoluteFilePath, normalizedFilePath } = resolveDataFile(DATA_ROOT, ownerUsername, filePath);
+    if (absoluteFilePath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
     }
     if (!fs.existsSync(absoluteFilePath) || !fs.statSync(absoluteFilePath).isFile()) {
@@ -1360,9 +1357,6 @@ export const shareFile = async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Không tìm thấy người dùng được chia sẻ' });
     }
     const targetId: number = targetResult.recordset[0].id;
-
-    // Chuẩn hoá file_path (dùng dấu /)
-    const normalizedFilePath = path.relative(userRootPath, absoluteFilePath).replace(/\\/g, '/');
 
     // Thêm bản ghi hoặc cập nhật quyền nếu đã tồn tại
     await pool.request()
@@ -1393,14 +1387,15 @@ export const shareFile = async (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 // DELETE /api/data/share — Xoá bản ghi chia sẻ
 export const unshareFile = async (req: Request, res: Response) => {
   try {
-    const { ownerUsername, targetUsername, filePath } = req.body;
+    const ownerUsername = requireOwnerUsername(req, req.body?.ownerUsername);
+    const { targetUsername, filePath } = req.body ?? {};
 
     if (!ownerUsername || !targetUsername || !filePath) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (ownerUsername, targetUsername, filePath)' });
@@ -1426,7 +1421,10 @@ export const unshareFile = async (req: Request, res: Response) => {
     }
     const targetId: number = targetResult.recordset[0].id;
 
-    const normalizedFilePath = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const { normalizedFilePath } = resolveDataFile(DATA_ROOT, ownerUsername, filePath);
+    if (!normalizedFilePath) {
+      return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
+    }
 
     const deleteResult = await pool.request()
       .input('owner_id', sql.Int, ownerId)
@@ -1447,14 +1445,15 @@ export const unshareFile = async (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
 // PUT /api/data/share — Cập nhật file_path của bản ghi chia sẻ
 export const updateShare = async (req: Request, res: Response) => {
   try {
-    const { ownerUsername, targetUsername, oldFilePath, newFilePath } = req.body;
+    const ownerUsername = requireOwnerUsername(req, req.body?.ownerUsername);
+    const { targetUsername, oldFilePath, newFilePath } = req.body ?? {};
 
     if (!ownerUsername || !targetUsername || !oldFilePath || !newFilePath) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc (ownerUsername, targetUsername, oldFilePath, newFilePath)' });
@@ -1481,21 +1480,24 @@ export const updateShare = async (req: Request, res: Response) => {
     const targetId: number = targetResult.recordset[0].id;
 
     // Kiểm tra file mới tồn tại trong thư mục của owner
-    const userRootPath = resolveSafeUserRoot(DATA_ROOT, ownerUsername);
-    const absoluteNewFilePath = userRootPath ? resolveSafeChildPath(userRootPath, newFilePath) : null;
-    if (!userRootPath || !absoluteNewFilePath || absoluteNewFilePath === userRootPath) {
+    const { userRootPath, absoluteFilePath: absoluteNewFilePath, normalizedFilePath: normalizedNewFilePath } =
+      resolveDataFile(DATA_ROOT, ownerUsername, newFilePath);
+    if (absoluteNewFilePath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file mới không hợp lệ' });
     }
     if (!fs.existsSync(absoluteNewFilePath) || !fs.statSync(absoluteNewFilePath).isFile()) {
       return res.status(404).json({ error: 'File mới không tồn tại trong thư mục của owner' });
     }
 
-    const normalizedNewFilePath = path.relative(userRootPath, absoluteNewFilePath).replace(/\\/g, '/');
+    const { normalizedFilePath: normalizedOldFilePath } = resolveDataFile(DATA_ROOT, ownerUsername, oldFilePath);
+    if (!normalizedOldFilePath) {
+      return res.status(403).json({ error: 'Đường dẫn file cũ không hợp lệ' });
+    }
 
     const updateResult = await pool.request()
       .input('owner_id', sql.Int, ownerId)
       .input('target_id', sql.Int, targetId)
-      .input('old_file_path', sql.VarChar(255), oldFilePath)
+      .input('old_file_path', sql.VarChar(255), normalizedOldFilePath)
       .input('new_file_path', sql.VarChar(255), normalizedNewFilePath)
       .query(`
         UPDATE share_file
@@ -1513,7 +1515,7 @@ export const updateShare = async (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
@@ -1522,7 +1524,7 @@ export const updateShare = async (req: Request, res: Response) => {
 // Nếu không truyền filePath → trả về tất cả file và người được chia sẻ
 export const getSharedByOwner = async (req: Request, res: Response) => {
   try {
-    const ownerUsername = req.query.ownerUsername as string;
+    const ownerUsername = requireOwnerUsername(req, req.query.ownerUsername);
     const filePath = req.query.filePath as string | undefined;
 
     if (!ownerUsername) {
@@ -1553,7 +1555,7 @@ export const getSharedByOwner = async (req: Request, res: Response) => {
     `;
 
     if (filePath) {
-      const normalizedFilePath = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+      const { normalizedFilePath } = resolveDataFile(DATA_ROOT, ownerUsername, filePath);
       query += ' AND sf.file_path = @file_path';
       request.input('file_path', sql.VarChar(255), normalizedFilePath);
     }
@@ -1568,7 +1570,7 @@ export const getSharedByOwner = async (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
@@ -1576,7 +1578,7 @@ export const getSharedByOwner = async (req: Request, res: Response) => {
 // Lấy danh sách các file được chia sẻ đến target, kèm thông tin người chia sẻ
 export const getSharedToMe = async (req: Request, res: Response) => {
   try {
-    const targetUsername = req.query.targetUsername as string;
+    const targetUsername = requireOwnerUsername(req, req.query.targetUsername);
 
     if (!targetUsername) {
       return res.status(400).json({ error: 'Thiếu tham số bắt buộc: targetUsername' });
@@ -1612,7 +1614,7 @@ export const getSharedToMe = async (req: Request, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };
 
@@ -1620,53 +1622,15 @@ export const getSharedToMe = async (req: Request, res: Response) => {
 // Lấy thông tin file sau khi check quyền
 export const getFileInfo = async (req: AuthRequest, res: Response) => {
   try {
-    const ownerUsername = req.query.owner as string;
-    const filePath = req.query.path as string;
-    const currentUsername = getAuthenticatedUsername(req) || (req.query.caller as string) || '';
-
-    if (!currentUsername) {
-      return res.status(401).json({ error: 'Không xác định được người dùng' });
-    }
-
-    if (!ownerUsername || !filePath) {
+    requireAuthenticatedUsername(req);
+    const { owner, path: filePath } = req.query;
+    if (!owner || !filePath) {
       return res.status(400).json({ error: 'Thiếu owner hoặc path' });
     }
-
-    const ownerRootPath = resolveSafeUserRoot(DATA_ROOT, ownerUsername);
-    const absolutePath = ownerRootPath ? resolveSafeChildPath(ownerRootPath, filePath) : null;
-    if (!ownerRootPath || !absolutePath || absolutePath === ownerRootPath) {
+    const { ownerUsername, userRootPath, absoluteFilePath: absolutePath, permission: permissionType } =
+      await authorizeFileAccess(req, DATA_ROOT, owner, filePath, 'READ');
+    if (absolutePath === userRootPath) {
       return res.status(403).json({ error: 'Đường dẫn file không hợp lệ' });
-    }
-
-    let hasPermission = false;
-    let permissionType = '';
-
-    if (ownerUsername.toLowerCase() === currentUsername.toLowerCase()) {
-      hasPermission = true;
-      permissionType = 'OWNER';
-    } else {
-      const pool = await connectDB();
-      const normalizedFilePath = String(filePath).replace(/\\/g, '/');
-      // Check share
-      const checkResult = await pool.request()
-        .input('owner', sql.VarChar(255), ownerUsername)
-        .input('target', sql.VarChar(255), currentUsername)
-        .input('file_path', sql.VarChar(255), normalizedFilePath)
-        .query(`
-          SELECT sf.id, ISNULL(sf.permission, 'READ') AS permission
-          FROM share_file sf
-          INNER JOIN users o ON sf.owner_id = o.id
-          INNER JOIN users t ON sf.target_id = t.id
-          WHERE o.username = @owner AND t.username = @target AND sf.file_path = @file_path
-        `);
-      if (checkResult.recordset.length > 0) {
-        hasPermission = true;
-        permissionType = checkResult.recordset[0].permission || 'READ';
-      }
-    }
-
-    if (!hasPermission) {
-      return res.status(403).json({ error: 'Không có quyền truy cập file này' });
     }
 
     if (!fs.existsSync(absolutePath)) {
@@ -1687,6 +1651,6 @@ export const getFileInfo = async (req: AuthRequest, res: Response) => {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi máy chủ', detail: error.message });
+    return sendDataError(res, error, 'Lỗi máy chủ');
   }
 };

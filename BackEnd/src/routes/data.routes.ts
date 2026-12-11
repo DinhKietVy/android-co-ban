@@ -5,6 +5,9 @@ import { authenticateToken } from '../middleware/auth';
 
 const router = Router();
 
+// All data endpoints, including future additions, require a valid session.
+router.use(authenticateToken);
+
 /**
  * @swagger
  * /api/data/upload:
@@ -443,8 +446,8 @@ router.post('/list', listDirectory);
  *       500:
  *         description: Lỗi hệ thống server
  */
-router.get('/download', authenticateToken, downloadFile);
-router.post('/download', authenticateToken, downloadFile);
+router.get('/download', downloadFile);
+router.post('/download', downloadFile);
 
 /**
  * @swagger

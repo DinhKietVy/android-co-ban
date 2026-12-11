@@ -76,12 +76,13 @@ export const isBlockedExecutable = (fileName: unknown): boolean => {
  */
 export const getAuthenticatedUsername = (req: AuthRequest): string | null => {
   const account = req.user?.account;
-  return isValidUsername(account) ? account : null;
+  return isValidUsername(account) ? account.trim() : null;
 };
 
 export const isAuthorizedOwner = (authUsername: string, claimedUsername: unknown): boolean => {
-  if (claimedUsername === undefined || claimedUsername === null || String(claimedUsername).trim() === '') {
+  if (claimedUsername === undefined) {
     return true;
   }
-  return String(claimedUsername).trim().toLowerCase() === authUsername.toLowerCase();
+  return isValidUsername(claimedUsername)
+    && claimedUsername.trim().toLowerCase() === authUsername.toLowerCase();
 };
