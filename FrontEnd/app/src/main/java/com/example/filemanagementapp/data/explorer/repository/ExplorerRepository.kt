@@ -472,6 +472,8 @@ class ExplorerRepository(
             files.forEach { file ->
                 val fileName = file.name.orEmpty()
                 if (fileName.isNotBlank()) {
+                    val isEnc = fileName.endsWith(".enc", ignoreCase = true)
+                    val logicalName = if (isEnc) ExplorerItem.stripEncSuffix(fileName) else fileName
                     add(
                         ExplorerItem(
                             id = "file:${joinPath(normalizedFolder, fileName)}",
@@ -483,9 +485,9 @@ class ExplorerRepository(
                             size = file.size?.let(::formatSize),
                             sizeBytes = file.size,
                             previewUrl = buildPreviewUrl(username.orEmpty(), joinPath(normalizedFolder, fileName), parseEpochMillis(file.modifiedAt)),
-                            isImagePreviewable = isImageFile(fileName),
-                            fallbackIconRes = resolveFallbackIcon(fileName),
-                            tags = buildFileTags(fileName)
+                            isImagePreviewable = !isEnc && isImageFile(logicalName),
+                            fallbackIconRes = resolveFallbackIcon(logicalName),
+                            tags = buildFileTags(logicalName)
                         )
                     )
                 }

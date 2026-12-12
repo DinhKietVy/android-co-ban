@@ -84,7 +84,7 @@ class SearchResultAdapter(
                 thumbIcon.imageTintList = ContextCompat.getColorStateList(context, style.third)
             }
 
-            fileNameText.text = item.name
+            fileNameText.text = com.example.filemanagementapp.explorer.ExplorerItem.stripEncSuffix(item.name)
             if (item.rawItem.type == com.example.filemanagementapp.explorer.ExplorerItem.Type.FOLDER) {
                 itemMetaText.text = context.getString(
                     R.string.search_file_meta_format, 

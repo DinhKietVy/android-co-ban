@@ -58,8 +58,15 @@ const storage = multer.diskStorage({
 
     if (absoluteTargetPath) {
       let counter = 1;
-      const ext = path.extname(finalName);
-      const baseName = path.basename(finalName, ext);
+      let ext = path.extname(finalName);
+      let baseName = path.basename(finalName, ext);
+      if (ext.toLowerCase() === '.enc') {
+        const innerExt = path.extname(baseName);
+        if (innerExt) {
+          baseName = path.basename(baseName, innerExt);
+          ext = `${innerExt}${ext}`;
+        }
+      }
 
       while (fs.existsSync(path.join(absoluteTargetPath, finalName))) {
         finalName = `${baseName} (${counter})${ext}`;

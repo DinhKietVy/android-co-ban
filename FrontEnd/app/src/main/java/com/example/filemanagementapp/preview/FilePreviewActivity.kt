@@ -34,6 +34,7 @@ import com.example.filemanagementapp.download.ExplorerDownloadService
 import com.example.filemanagementapp.explorer.ExplorerItem
 import com.example.filemanagementapp.explorer.FolderPickerAdapter
 import com.example.filemanagementapp.explorer.FolderPickerEntry
+import com.example.filemanagementapp.security.E2eeCryptoManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -76,6 +77,7 @@ class FilePreviewActivity : AppCompatActivity() {
     private var explorerItem: ExplorerItem? = null
     private var isModified = false
     private var username: String = ""
+    private var decryptedPreviewFile: File? = null
 
     private val ucropLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK && result.data != null) {
@@ -162,16 +164,97 @@ class FilePreviewActivity : AppCompatActivity() {
 
         val previewUrl = intent.getStringExtra(EXTRA_PREVIEW_URL)
         val analyzedImagePath = intent.getStringExtra(EXTRA_ANALYZED_IMAGE_PATH)
-        val fileName = intent.getStringExtra(EXTRA_FILE_NAME).orEmpty()
+        val rawFileName = intent.getStringExtra(EXTRA_FILE_NAME).orEmpty()
+        val logicalFileName = explorerItem?.displayName
+            ?: ExplorerItem.stripEncSuffix(rawFileName)
         val ocrText = intent.getStringExtra(EXTRA_OCR_TEXT).orEmpty()
         val aiTags = intent.getStringArrayListExtra(EXTRA_AI_TAGS).orEmpty()
 
+        val isEncryptedRemoteFile = explorerItem?.isEncryptedFile == true &&
+            !previewUrl.isNullOrBlank() &&
+            !previewUrl.startsWith("content://") &&
+            !previewUrl.startsWith("file://")
+
+        if (isEncryptedRemoteFile && previewUrl != null) {
+            previewLoadingIndicator.visibility = View.VISIBLE
+            lifecycleScope.launch(Dispatchers.IO) {
+                val resolvedUriResult = runCatching {
+                    val request = okhttp3.Request.Builder().url(previewUrl).get().build()
+                    val tempEncFile = File.createTempFile("preview-enc-", ".enc", cacheDir)
+                    try {
+                        ExplorerNetworkModule.okHttpClient.newCall(request).execute().use { resp ->
+                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                            val body = resp.body ?: error("Empty response body")
+                            tempEncFile.outputStream().use { out ->
+                                body.byteStream().use { input ->
+                                    input.copyTo(out, bufferSize = 64 * 1024)
+                                }
+                            }
+                        }
+                        val safeName = logicalFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val outFile = File(cacheDir, "preview_dec_${System.currentTimeMillis()}_$safeName")
+                        outFile.outputStream().use { out ->
+                            if (E2eeCryptoManager.isE2eeFile(tempEncFile)) {
+                                E2eeCryptoManager.decryptFileToStream(tempEncFile, out)
+                            } else {
+                                tempEncFile.inputStream().use { input ->
+                                    input.copyTo(out, bufferSize = 64 * 1024)
+                                }
+                            }
+                        }
+                        decryptedPreviewFile = outFile
+                        androidx.core.content.FileProvider.getUriForFile(
+                            this@FilePreviewActivity,
+                            "${packageName}.fileprovider",
+                            outFile
+                        ).toString()
+                    } finally {
+                        tempEncFile.delete()
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    previewLoadingIndicator.visibility = View.GONE
+                    val finalUrl = resolvedUriResult.getOrNull() ?: previewUrl
+                    resolvedUriResult.exceptionOrNull()?.let { err ->
+                        android.widget.Toast.makeText(
+                            this@FilePreviewActivity,
+                            err.message ?: "Không thể giải mã tệp xem trước",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    setupPreview(
+                        resolvedPreviewUrl = finalUrl,
+                        logicalFileName = logicalFileName,
+                        analyzedImagePath = analyzedImagePath,
+                        ocrText = ocrText,
+                        aiTags = aiTags
+                    )
+                }
+            }
+        } else {
+            setupPreview(
+                resolvedPreviewUrl = previewUrl,
+                logicalFileName = logicalFileName,
+                analyzedImagePath = analyzedImagePath,
+                ocrText = ocrText,
+                aiTags = aiTags
+            )
+        }
+    }
+
+    private fun setupPreview(
+        resolvedPreviewUrl: String?,
+        logicalFileName: String,
+        analyzedImagePath: String?,
+        ocrText: String,
+        aiTags: List<String>
+    ) {
         previewRenderHelper = PreviewRenderHelper(
             activity = this,
             item = explorerItem,
-            previewUrl = previewUrl,
+            previewUrl = resolvedPreviewUrl,
             analyzedImagePath = analyzedImagePath,
-            fileName = fileName,
+            fileName = logicalFileName,
             ocrText = ocrText,
             aiTags = aiTags
         )
@@ -218,9 +301,8 @@ class FilePreviewActivity : AppCompatActivity() {
                 }
             },
             onEditImage = { action ->
-                val previewUrl = intent.getStringExtra(EXTRA_PREVIEW_URL)
-                if (previewUrl != null) {
-                    downloadAndEditImage(previewUrl, action)
+                if (resolvedPreviewUrl != null) {
+                    downloadAndEditImage(resolvedPreviewUrl, action)
                 }
             },
             onSaveTextContent = { content ->
@@ -643,6 +725,8 @@ class FilePreviewActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         unregisterReceiver(closePipReceiver)
+        decryptedPreviewFile?.delete()
+        decryptedPreviewFile = null
         if (::previewRenderHelper.isInitialized) {
             previewRenderHelper.cleanUp()
         }
@@ -650,7 +734,7 @@ class FilePreviewActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        val extension = explorerItem?.name?.substringAfterLast('.', "")?.lowercase()
+        val extension = explorerItem?.displayName?.substringAfterLast('.', "")?.lowercase()
         val isVideo = extension in listOf("mp4", "mkv", "webm", "avi")
         val isAudio = extension in listOf("mp3", "wav", "ogg", "m4a")
         

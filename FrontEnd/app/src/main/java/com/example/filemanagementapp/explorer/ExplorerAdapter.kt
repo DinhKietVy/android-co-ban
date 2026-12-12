@@ -105,7 +105,7 @@ class ExplorerAdapter(
             onItemLongPress: (ExplorerItem) -> Unit
         ) {
             val context = itemView.context
-            nameText.text = item.name
+            nameText.text = item.displayName
             favoriteBadge.visibility = if (item.isFavorite) View.VISIBLE else View.GONE
 
             if (item.isGoogleDriveItem && item.id == "gdrive_root") {
@@ -202,7 +202,7 @@ class ExplorerAdapter(
                 fallbackIcon.setImageResource(item.fallbackIconRes ?: R.drawable.file_text)
             }
 
-            nameText.text = item.name
+            nameText.text = item.displayName
             aiBadge.visibility = if (item.aiAnalyzed) View.VISIBLE else View.GONE
             favoriteBadge.visibility = if (item.isFavorite) View.VISIBLE else View.GONE
             selectionCheckBox.visibility = if (isSelectionMode) View.VISIBLE else View.GONE

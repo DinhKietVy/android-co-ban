@@ -3,9 +3,14 @@ package com.example.filemanagementapp.security
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.security.KeyStore
 import java.security.MessageDigest
 import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.CipherOutputStream
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
@@ -95,8 +100,96 @@ object E2eeCryptoManager {
         return plaintext
     }
 
+    fun isE2eeFile(file: File): Boolean {
+        if (!file.exists() || file.length() <= MAGIC.size + SHA256_LENGTH + IV_LENGTH) return false
+        val header = ByteArray(MAGIC.size)
+        FileInputStream(file).use { fis ->
+            if (fis.read(header) < MAGIC.size) return false
+        }
+        return header.contentEquals(MAGIC)
+    }
+
+    /**
+     * Streaming AES-256-GCM encryption + SHA-256 hashing so large uploads never cause OutOfMemoryError.
+     */
     fun encryptFile(sourceFile: File, destFile: File) {
-        val plaintext = sourceFile.readBytes()
-        destFile.writeBytes(encryptBytes(plaintext))
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        FileInputStream(sourceFile).use { fis ->
+            var read = fis.read(buffer)
+            while (read >= 0) {
+                if (read > 0) digest.update(buffer, 0, read)
+                read = fis.read(buffer)
+            }
+        }
+        val sha256 = digest.digest()
+
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = cipher.iv
+
+        FileOutputStream(destFile).use { fos ->
+            fos.write(MAGIC)
+            fos.write(sha256)
+            fos.write(iv)
+            CipherOutputStream(fos, cipher).use { cos ->
+                FileInputStream(sourceFile).use { fis ->
+                    var read = fis.read(buffer)
+                    while (read >= 0) {
+                        if (read > 0) cos.write(buffer, 0, read)
+                        read = fis.read(buffer)
+                    }
+                }
+                cos.flush()
+            }
+        }
+    }
+
+    /**
+     * Streaming AES-256-GCM decryption + SHA-256 verification for large `.enc` downloads.
+     */
+    fun decryptFileToStream(encFile: File, output: OutputStream) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(encFile).use { fis ->
+            val magic = ByteArray(MAGIC.size)
+            readExact(fis, magic)
+            if (!magic.contentEquals(MAGIC)) {
+                throw SecurityException("Invalid E2EE .enc header")
+            }
+            val expectedSha256 = ByteArray(SHA256_LENGTH)
+            readExact(fis, expectedSha256)
+            val iv = ByteArray(IV_LENGTH)
+            readExact(fis, iv)
+
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_LENGTH_BITS, iv))
+
+            CipherInputStream(fis, cipher).use { cis ->
+                val buffer = ByteArray(64 * 1024)
+                var read = cis.read(buffer)
+                while (read >= 0) {
+                    if (read > 0) {
+                        digest.update(buffer, 0, read)
+                        output.write(buffer, 0, read)
+                    }
+                    read = cis.read(buffer)
+                }
+                output.flush()
+            }
+
+            val actualSha256 = digest.digest()
+            if (!MessageDigest.isEqual(expectedSha256, actualSha256)) {
+                throw SecurityException("SHA-256 checksum mismatch! File may be tampered.")
+            }
+        }
+    }
+
+    private fun readExact(fis: FileInputStream, dest: ByteArray) {
+        var offset = 0
+        while (offset < dest.size) {
+            val n = fis.read(dest, offset, dest.size - offset)
+            if (n < 0) throw SecurityException("Truncated E2EE .enc payload")
+            offset += n
+        }
     }
 }

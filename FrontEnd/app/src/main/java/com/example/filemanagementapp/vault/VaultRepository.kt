@@ -9,6 +9,9 @@ import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.UUID
 import javax.crypto.SecretKey
 
@@ -78,10 +81,9 @@ class VaultRepository(private val context: Context) {
                 val resolver = context.contentResolver
                 val originalName = resolveFileName(uri) ?: "vault_file_${System.currentTimeMillis()}"
                 val mimeType = resolver.getType(uri)
-                val plaintext = resolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Cannot read selected file")
-
-                encryptAndStore(originalName, mimeType, plaintext, dek)
+                resolver.openInputStream(uri)?.use { stream ->
+                    encryptStreamAndStore(originalName, mimeType, stream, dek)
+                } ?: error("Cannot read selected file")
             }
         }
 
@@ -92,8 +94,9 @@ class VaultRepository(private val context: Context) {
         dek: SecretKey
     ): Result<VaultItemMetadata> = withContext(Dispatchers.IO) {
         runCatching {
-            val plaintext = file.readBytes()
-            encryptAndStore(originalName, mimeType, plaintext, dek)
+            FileInputStream(file).use { stream ->
+                encryptStreamAndStore(originalName, mimeType, stream, dek)
+            }
         }
     }
 
@@ -103,16 +106,20 @@ class VaultRepository(private val context: Context) {
                 val encFile = File(vaultDir, item.encryptedFileName)
                 if (!encFile.exists()) error("Encrypted file not found")
 
-                val encryptedBytes = encFile.readBytes()
-                val plaintext = VaultCryptoManager.decryptAesGcm(encryptedBytes, dek)
-                val actualSha256 = VaultCryptoManager.sha256Hex(plaintext)
-                if (!actualSha256.equals(item.sha256Checksum, ignoreCase = true)) {
-                    throw SecurityException("SHA-256 checksum mismatch! File may be corrupted or tampered.")
-                }
-
                 val safeName = item.originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                 val outFile = File(previewCacheDir, "${item.id}_$safeName")
-                outFile.writeBytes(plaintext)
+                val actualSha256 = try {
+                    FileOutputStream(outFile).use { fos ->
+                        VaultCryptoManager.decryptFileToStream(encFile, fos, dek)
+                    }
+                } catch (t: Throwable) {
+                    outFile.delete()
+                    throw t
+                }
+                if (!actualSha256.equals(item.sha256Checksum, ignoreCase = true)) {
+                    outFile.delete()
+                    throw SecurityException("SHA-256 checksum mismatch! File may be corrupted or tampered.")
+                }
                 outFile
             }
         }
@@ -129,24 +136,27 @@ class VaultRepository(private val context: Context) {
         previewCacheDir.listFiles()?.forEach { it.delete() }
     }
 
-    private fun encryptAndStore(
+    private fun encryptStreamAndStore(
         originalName: String,
         mimeType: String?,
-        plaintext: ByteArray,
+        input: InputStream,
         dek: SecretKey
     ): VaultItemMetadata {
         val id = UUID.randomUUID().toString()
-        val checksum = VaultCryptoManager.sha256Hex(plaintext)
-        val encryptedBytes = VaultCryptoManager.encryptAesGcm(plaintext, dek)
         val encryptedFileName = "$id.enc"
-
-        File(vaultDir, encryptedFileName).writeBytes(encryptedBytes)
+        val destFile = File(vaultDir, encryptedFileName)
+        val (originalSize, checksum) = try {
+            VaultCryptoManager.encryptStreamToFile(input, destFile, dek)
+        } catch (t: Throwable) {
+            destFile.delete()
+            throw t
+        }
 
         val metadata = VaultItemMetadata(
             id = id,
             originalName = originalName,
             mimeType = mimeType,
-            originalSize = plaintext.size.toLong(),
+            originalSize = originalSize,
             sha256Checksum = checksum,
             encryptedFileName = encryptedFileName,
             createdAt = System.currentTimeMillis()

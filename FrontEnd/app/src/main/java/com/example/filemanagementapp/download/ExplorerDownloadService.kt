@@ -100,17 +100,44 @@ class ExplorerDownloadService : Service() {
             val totalBytes = body.contentLength().takeIf { it > 0L }
 
             if (fileName.endsWith(".enc", ignoreCase = true)) {
-                val encBytes = body.bytes()
-                val outputBytes = if (E2eeCryptoManager.isE2eePayload(encBytes)) {
-                    E2eeCryptoManager.decryptBytes(encBytes)
-                } else {
-                    encBytes
-                }
-                val finalName = fileName.removeSuffix(".enc").ifBlank { fileName }
-                val target = createTarget(finalName)
-                target.outputStream.use { outputStream ->
-                    outputStream.write(outputBytes)
-                    outputStream.flush()
+                val tempEncFile = File.createTempFile("dl-enc-", ".enc", cacheDir)
+                try {
+                    tempEncFile.outputStream().use { tempOut ->
+                        body.byteStream().use { inputStream ->
+                            val buffer = ByteArray(64 * 1024)
+                            var bytesRead = inputStream.read(buffer)
+                            var downloadedBytes = 0L
+                            while (bytesRead >= 0) {
+                                if (bytesRead > 0) {
+                                    tempOut.write(buffer, 0, bytesRead)
+                                    downloadedBytes += bytesRead
+                                    updateProgress(
+                                        fileName = fileName,
+                                        downloadedBytes = downloadedBytes,
+                                        totalBytes = totalBytes
+                                    )
+                                }
+                                bytesRead = inputStream.read(buffer)
+                            }
+                            tempOut.flush()
+                        }
+                    }
+
+                    val finalName = com.example.filemanagementapp.explorer.ExplorerItem.stripEncSuffix(fileName)
+                    val target = createTarget(finalName)
+                    target.outputStream.use { outputStream ->
+                        if (E2eeCryptoManager.isE2eeFile(tempEncFile)) {
+                            E2eeCryptoManager.decryptFileToStream(tempEncFile, outputStream)
+                        } else {
+                            tempEncFile.inputStream().use { input ->
+                                input.copyTo(outputStream, bufferSize = 64 * 1024)
+                            }
+                            outputStream.flush()
+                        }
+                    }
+                    target.commit()
+                } finally {
+                    tempEncFile.delete()
                 }
                 return
             }

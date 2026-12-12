@@ -31,6 +31,27 @@ data class ExplorerItem(
     val driveMimeType: String? = null,
     val driveWebViewLink: String? = null
 ) : Serializable {
+    val isEncryptedFile: Boolean
+        get() = type == Type.FILE && name.endsWith(".enc", ignoreCase = true)
+
+    val displayName: String
+        get() = if (isEncryptedFile) stripEncSuffix(name) else name
+
+    companion object {
+        private val DUP_AFTER_EXT_REGEX = Regex("""^(.+)\.([A-Za-z0-9]{1,10})\s(\(\d+\))$""")
+
+        fun stripEncSuffix(rawName: String): String {
+            if (!rawName.endsWith(".enc", ignoreCase = true)) return rawName
+            val withoutEnc = rawName.removeSuffix(".enc").ifBlank { rawName }
+            val match = DUP_AFTER_EXT_REGEX.matchEntire(withoutEnc)
+            return if (match != null) {
+                "${match.groupValues[1]} ${match.groupValues[3]}.${match.groupValues[2]}"
+            } else {
+                withoutEnc
+            }
+        }
+    }
+
     enum class Type {
         FOLDER,
         FILE

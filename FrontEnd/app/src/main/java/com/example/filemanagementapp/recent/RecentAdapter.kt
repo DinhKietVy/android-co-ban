@@ -106,7 +106,7 @@ class RecentAdapter(
         ) {
             val context = itemView.context
             selectionCheckBox.visibility = View.GONE
-            nameText.text = item.name
+            nameText.text = com.example.filemanagementapp.explorer.ExplorerItem.stripEncSuffix(item.name)
             favoriteBadge.visibility = if (item.isFavorite) View.VISIBLE else View.GONE
             val count = context.getString(R.string.recent_folder_item_count, item.itemCount ?: 0)
             metaText.text = context.getString(R.string.recent_file_meta, count, item.lastModified)
@@ -149,7 +149,7 @@ class RecentAdapter(
                 fallbackIcon.setImageResource(fallbackIconFor(item))
             }
 
-            nameText.text = item.name
+            nameText.text = com.example.filemanagementapp.explorer.ExplorerItem.stripEncSuffix(item.name)
             aiBadge.visibility = if (item.aiAnalyzed) View.VISIBLE else View.GONE
             favoriteBadge.visibility = if (item.isFavorite) View.VISIBLE else View.GONE
 
