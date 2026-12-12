@@ -446,7 +446,7 @@ class RecentFragment : Fragment(), FileActionSheetController.Callbacks {
                 com.example.filemanagementapp.data.explorer.network.ExplorerNetworkModule.gson
             )
 
-            aiRepo.analyzeImageFile(username, item.name, previewUrl).onSuccess { result ->
+            aiRepo.analyzeImageFile(username, item.name, previewUrl, item.ownerUsername).onSuccess { result ->
                 aiLocal.upsertAnalysis(
                     com.example.filemanagementapp.data.local.ai.AiAnalysisCache(
                         username = username,

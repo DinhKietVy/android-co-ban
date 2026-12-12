@@ -19,6 +19,8 @@ Có thể xem Swagger tại `http://127.0.0.1:8000/docs` hoặc ReDoc tại `/re
 
 Các API xử lý dữ liệu vẫn yêu cầu xác thực nội bộ, kể cả khi gọi bằng nút **Try it out** trong Swagger. Ứng dụng Android gọi các API được cho phép qua gateway `/ai/` của backend; không đưa khóa nội bộ vào trình duyệt.
 
+Khi phân tích ảnh mã hóa E2EE, Android giải mã và xác thực file ngay trên thiết bị trước khi gửi ảnh qua gateway. File tạm được xóa sau khi gửi, kể cả khi gửi thất bại. AI không nhận khóa giải mã; `/predict-image` và `/predict-yolo` trả `422` kèm `error` khi nhận dữ liệu E2EE hoặc ảnh không hợp lệ, `413` nếu file vượt 10 MB. Ảnh được giới hạn 20 megapixel và được giải mã trong bộ nhớ trước khi gọi YOLO/PaddleOCR.
+
 `POST /ai/api/ai/dlp/scan`: multipart `file`, trả `sensitive`, `findings` (loại và vị trí), `redactedText`. PaddleOCR quét JPG/JPEG/PNG/BMP/WebP, văn bản UTF-8 hỗ trợ TXT/MD/CSV/JSON/LOG/PY/KT/JAVA/SQL. Giới hạn 10 MB và 20 megapixel. Phát hiện email, điện thoại Việt Nam, chuỗi 12 số, chuỗi 16 số và secret dạng key=value. Không trả nguyên giá trị trong findings. Kết quả `/predict-image` cũng có trường `dlp`; ảnh OCR trả về vẫn là dữ liệu riêng của người dùng, không phải ảnh đã che.
 
 Trước khi gửi tệp tới nhà cung cấp AI, chạy DLP cục bộ và chặn tệp nhạy cảm. Định dạng chưa hỗ trợ (kể cả PDF/DOCX/XLSX) bị chặn, không tự động gửi bản gốc ra ngoài. Prompt, lịch sử, metadata và phản hồi được kiểm tra/che dữ liệu theo mẫu. Lịch sử client không được dùng thay lịch sử DB.

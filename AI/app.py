@@ -67,12 +67,17 @@ async def lifespan(app: FastAPI):
 from security.transport import InternalAuthMiddleware, is_local_docs_request
 from security.policy import PolicyViolation, guard_text, scan_text
 from security.dlp import scan_file
+from image_io import ImageInputError, MAX_IMAGE_BYTES, decode_image, read_ocr_result
 
 app = FastAPI(lifespan=lifespan)
 
 @app.exception_handler(PolicyViolation)
 async def policy_error(request, exc):
     return JSONResponse(status_code=422, content={"success": False, "error": str(exc)})
+
+@app.exception_handler(ImageInputError)
+async def image_input_error(request, exc):
+    return JSONResponse(status_code=exc.status_code, content={"error": str(exc)})
 
 @app.middleware("http")
 async def verify_identity(request: Request, call_next):
@@ -134,20 +139,16 @@ async def predict_image(request: Request, username: str = Form(...), file: Uploa
         raise HTTPException(403, "Identity mismatch")
     global ocr, yolo_model
 
+    contents = await file.read(MAX_IMAGE_BYTES + 1)
+    img_bgr = decode_image(contents)
+
     if ocr is None:
         return {"error": "OCR chưa khởi tạo"}
     if yolo_model is None:
         return {"error": "YOLO chưa khởi tạo"}
 
-    # ── 1. Save file and read to memory ──
-    contents = await file.read()
+    # ── 1. Decode once; do not write uploads to temporary image files ──
     file.filename = os.path.basename((file.filename or "image.jpg").replace("\\", "/")).replace(":", "_")
-    temp_path = os.path.join(tempfile.gettempdir(), f"{uuid.uuid4()}.jpg")
-    with open(temp_path, "wb") as f:
-        f.write(contents)
-
-    nparr = np.frombuffer(contents, np.uint8)
-    img_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
     # ── 2. YOLO (Object Detection) ──
     yolo_results = yolo_model.predict(source=img_bgr, conf=0.25, save=False, show=False)
@@ -162,16 +163,7 @@ async def predict_image(request: Request, username: str = Form(...), file: Uploa
     res_img_bgr = yolo_results[0].plot()
 
     # ── 3. OCR (Text Recognition) ──
-    ocr_results = ocr.predict(input=temp_path)
-
-    json_path = temp_path + ".json"
-    for res in ocr_results:
-        res.save_to_json(json_path)
-
-    with open(json_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    os.remove(temp_path)
-    os.remove(json_path)
+    data = read_ocr_result(ocr.predict(input=img_bgr))
 
     # ── 4. Vẽ box và text OCR lên ảnh YOLO ──
     image_rgb = cv2.cvtColor(res_img_bgr, cv2.COLOR_BGR2RGB)
@@ -181,6 +173,7 @@ async def predict_image(request: Request, username: str = Form(...), file: Uploa
     font_path = r"C:\Windows\Fonts\times.ttf"
 
     for text, poly in zip(data.get("rec_texts", []), data.get("rec_polys", [])):
+        poly = np.asarray(poly, dtype=np.float32)
         h1 = np.linalg.norm(np.array(poly[0]) - np.array(poly[3]))
         h2 = np.linalg.norm(np.array(poly[1]) - np.array(poly[2]))
         box_height = max(int((h1 + h2) / 2), 14)
@@ -188,7 +181,7 @@ async def predict_image(request: Request, username: str = Form(...), file: Uploa
         font_size = max(14, int(box_height * 0.8))
         font = ImageFont.truetype(font_path, font_size)
 
-        pts = [(p[0], p[1]) for p in poly]
+        pts = [(int(p[0]), int(p[1])) for p in poly]
         pts.append(pts[0])
         draw.line(pts, fill="red", width=max(2, int(box_height * 0.05)))
 
@@ -221,10 +214,9 @@ async def predict_image(request: Request, username: str = Form(...), file: Uploa
     user_ai_dir = os.path.join(backend_data_dir, username, ".AI")
     os.makedirs(user_ai_dir, exist_ok=True)
 
-    output_path = os.path.join(user_ai_dir, f"fixed_{file.filename}")
-    cv2.imwrite(output_path, image)
-
+    output_path = os.path.join(user_ai_dir, f"fixed_{Path(file.filename).stem}.jpg")
     _, buffer = cv2.imencode('.jpg', image)
+    Path(output_path).write_bytes(buffer.tobytes())
     image_base64 = base64.b64encode(buffer).decode('utf-8')
 
     return {
@@ -241,12 +233,10 @@ async def predict_yolo(request: Request, username: str = Form(...), file: Upload
     if username != unquote(request.state.ai_user):
         raise HTTPException(403, "Identity mismatch")
     global yolo_model
+    contents = await file.read(MAX_IMAGE_BYTES + 1)
+    img = decode_image(contents)
     if yolo_model is None:
         return {"error": "YOLO chưa khởi tạo"}
-
-    contents = await file.read()
-    nparr = np.frombuffer(contents, np.uint8)
-    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
     results = yolo_model.predict(source=img, conf=0.25, save=False, show=False)
     res_img = results[0].plot()
@@ -257,10 +247,9 @@ async def predict_yolo(request: Request, username: str = Form(...), file: Upload
     os.makedirs(user_ai_dir, exist_ok=True)
 
     filename = os.path.basename((file.filename or "image.jpg").replace("\\", "/")).replace(":", "_")
-    output_path = os.path.join(user_ai_dir, f"yolo_{filename}")
-    cv2.imwrite(output_path, res_img)
-
+    output_path = os.path.join(user_ai_dir, f"yolo_{Path(filename).stem}.jpg")
     _, buffer = cv2.imencode('.jpg', res_img)
+    Path(output_path).write_bytes(buffer.tobytes())
 
     return StreamingResponse(BytesIO(buffer.tobytes()), media_type="image/jpeg")
 

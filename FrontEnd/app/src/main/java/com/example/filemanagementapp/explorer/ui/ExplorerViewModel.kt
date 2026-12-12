@@ -981,7 +981,8 @@ class ExplorerViewModel(
             aiAnalysisRepository.analyzeImageFile(
                 username = username,
                 fileName = item.name,
-                downloadUrl = previewUrl
+                downloadUrl = previewUrl,
+                ownerUsername = item.ownerUsername
             ).onSuccess { result ->
                 aiAnalysisLocalRepository.upsertAnalysis(
                     AiAnalysisCache(

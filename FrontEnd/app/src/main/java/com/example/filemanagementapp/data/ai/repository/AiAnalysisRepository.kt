@@ -1,13 +1,16 @@
 package com.example.filemanagementapp.data.ai.repository
 
 import android.content.Context
+import android.net.Uri
 import android.util.Base64
 import com.example.filemanagementapp.data.ai.model.AiPredictImageResponse
 import com.example.filemanagementapp.data.ai.model.DlpScanResponse
 import com.example.filemanagementapp.data.ai.network.AiApiService
+import com.example.filemanagementapp.security.E2eeCryptoManager
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -48,25 +51,37 @@ class AiAnalysisRepository(
     suspend fun analyzeImageFile(
         username: String,
         fileName: String,
-        downloadUrl: String
+        downloadUrl: String,
+        ownerUsername: String? = null
     ): Result<AiAnalysisResult> = withContext(Dispatchers.IO) {
         try {
             val fileBytes = downloadFile(downloadUrl)
                 ?: return@withContext Result.failure(Exception("Khong the tai file de phan tich AI"))
 
-            val tempFile = File.createTempFile("ai-upload-", "-$fileName", context.cacheDir).apply {
-                writeBytes(fileBytes)
+            val uri = Uri.parse(downloadUrl)
+            val keyParam = uri.getQueryParameter("k")
+                ?: uri.fragment?.substringAfter("k=", "")?.substringBefore('&')
+            val overrideKey = keyParam?.takeIf { it.isNotBlank() }?.let {
+                E2eeCryptoManager.decodeKeyFromUrlParam(it)
             }
-
-            val usernameBody = username.toRequestBody("text/plain".toMediaTypeOrNull())
-            val filePart = MultipartBody.Part.createFormData(
-                "file",
-                fileName,
-                tempFile.asRequestBody("application/octet-stream".toMediaTypeOrNull())
-            )
-            val response = aiApiService.predictImage(usernameBody, filePart)
-            tempFile.delete()
-            response.toAnalysisResult(username, fileName)
+            PreparedAiImage.create(
+                cacheDir = context.cacheDir,
+                fileName = fileName,
+                contents = fileBytes,
+                accountId = ownerUsername?.takeIf { it.isNotBlank() } ?: username,
+                overrideKey = overrideKey
+            ).use { image ->
+                val usernameBody = username.toRequestBody("text/plain".toMediaTypeOrNull())
+                val filePart = MultipartBody.Part.createFormData(
+                    "file",
+                    image.fileName,
+                    image.file.asRequestBody("application/octet-stream".toMediaTypeOrNull())
+                )
+                val response = aiApiService.predictImage(usernameBody, filePart)
+                response.toAnalysisResult(username, image.fileName)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (ioException: IOException) {
             Result.failure(Exception("Khong the ket noi toi AI server. Kiem tra AI service va mang."))
         } catch (exception: Exception) {
