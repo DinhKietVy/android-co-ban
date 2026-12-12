@@ -614,8 +614,10 @@ class ExplorerRepository(
             links.firstOrNull { link ->
                 if (link.isExpired || link.isExhausted) return@firstOrNull false
                 val normalized = link.filePath.replace('\\', '/').trimStart('/')
+                val relativeFromOwner = normalized.substringAfter('/', missingDelimiterValue = normalized)
                 normalized.equals(cleanTarget, ignoreCase = true) ||
-                    normalized.equals(prefixedTarget, ignoreCase = true)
+                    normalized.equals(prefixedTarget, ignoreCase = true) ||
+                    relativeFromOwner.equals(cleanTarget, ignoreCase = true)
             }
         }.getOrNull()
     }

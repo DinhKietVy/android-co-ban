@@ -10,6 +10,24 @@ import { resolveSafeChildPath, resolveSafeUserRoot } from '../utils/pathSecurity
 const bcrypt = require('bcrypt');
 const DATA_DIR = path.resolve(__dirname, '../../data');
 
+let publicLinkSchemaReady = false;
+
+/**
+ * Đảm bảo bảng public_links có đủ các cột bảo mật (password_hash, is_one_time, download_count).
+ */
+const ensurePublicLinkSchema = async (pool: sql.ConnectionPool): Promise<void> => {
+    if (publicLinkSchemaReady) return;
+    await pool.request().query(`
+        IF COL_LENGTH('public_links', 'password_hash') IS NULL
+            ALTER TABLE public_links ADD password_hash VARCHAR(255) NULL;
+        IF COL_LENGTH('public_links', 'is_one_time') IS NULL
+            ALTER TABLE public_links ADD is_one_time BIT NOT NULL DEFAULT 0;
+        IF COL_LENGTH('public_links', 'download_count') IS NULL
+            ALTER TABLE public_links ADD download_count INT NOT NULL DEFAULT 0;
+    `);
+    publicLinkSchemaReady = true;
+};
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 /**
@@ -58,6 +76,7 @@ export const createPublicLink = async (req: AuthRequest, res: Response): Promise
 
         // Kiểm tra quyền sở hữu: đường dẫn phải nằm trong thư mục của user và không chứa Path Traversal
         const pool = await connectDB();
+        await ensurePublicLinkSchema(pool);
         const userResult = await pool.request()
             .input('id', sql.Int, userId)
             .query('SELECT username FROM users WHERE id = @id');
