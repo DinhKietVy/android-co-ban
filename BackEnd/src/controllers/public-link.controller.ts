@@ -440,3 +440,84 @@ export const getMyPublicLinks = async (req: AuthRequest, res: Response): Promise
         res.status(500).json({ error: error.message });
     }
 };
+
+const sendAppDeepLinkRedirectPage = (
+    res: Response,
+    title: string,
+    description: string,
+    appDeepLink: string,
+    androidIntentLink: string
+): void => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f7fb; margin: 0; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
+    .card { background: #fff; border-radius: 16px; padding: 28px 24px; max-width: 380px; width: 100%; text-align: center; box-shadow: 0 8px 24px rgba(0,0,0,0.08); }
+    h2 { margin: 0 0 10px; font-size: 20px; color: #111827; }
+    p { margin: 0 0 22px; font-size: 14px; color: #6b7280; line-height: 1.5; }
+    .btn { display: inline-block; background: #2563eb; color: #fff; text-decoration: none; font-weight: 600; padding: 12px 22px; border-radius: 10px; font-size: 15px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>${title}</h2>
+    <p>${description}</p>
+    <a class="btn" href="${androidIntentLink}">Mở trong ứng dụng</a>
+  </div>
+  <script>
+    setTimeout(function () { window.location.href = ${JSON.stringify(appDeepLink)}; }, 150);
+  </script>
+</body>
+</html>`);
+};
+
+/**
+ * GET /share/internal?owner=...&path=...
+ * Trang chuyển hướng mở liên kết nội bộ trong ứng dụng Android.
+ */
+export const renderInternalLinkRedirectPage = (req: Request, res: Response): void => {
+    const owner = String(req.query.owner || '').trim();
+    const filePath = String(req.query.path || '').trim();
+    if (!owner || !filePath) {
+        res.status(400).send('Liên kết nội bộ không hợp lệ.');
+        return;
+    }
+
+    const query = `owner=${encodeURIComponent(owner)}&path=${encodeURIComponent(filePath)}`;
+    const appDeepLink = `filemanagementapp://file?${query}`;
+    const androidIntentLink = `intent://file?${query}#Intent;scheme=filemanagementapp;package=com.example.filemanagementapp;end`;
+    sendAppDeepLinkRedirectPage(
+        res,
+        'Liên kết chia sẻ nội bộ',
+        'Nhấn nút bên dưới để mở tệp trong ứng dụng File Management (yêu cầu đăng nhập và có quyền truy cập).',
+        appDeepLink,
+        androidIntentLink
+    );
+};
+
+/**
+ * GET /share/:token
+ * Trang chuyển hướng mở ứng dụng Android từ link HTTPS chia sẻ công khai.
+ */
+export const renderPublicLinkRedirectPage = (req: Request, res: Response): void => {
+    const rawToken = String(req.params.token || '').trim();
+    if (!/^[a-fA-F0-9-]{8,64}$/.test(rawToken)) {
+        res.status(400).send('Liên kết chia sẻ không hợp lệ.');
+        return;
+    }
+
+    const appDeepLink = `filemanagementapp://file?token=${encodeURIComponent(rawToken)}`;
+    const androidIntentLink = `intent://file?token=${encodeURIComponent(rawToken)}#Intent;scheme=filemanagementapp;package=com.example.filemanagementapp;end`;
+    sendAppDeepLinkRedirectPage(
+        res,
+        'Liên kết chia sẻ tệp',
+        'Nhấn nút bên dưới để mở tệp trong ứng dụng File Management.',
+        appDeepLink,
+        androidIntentLink
+    );
+};

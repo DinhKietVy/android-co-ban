@@ -67,6 +67,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="filemanagementapp" android:host="file" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="*" android:pathPrefix="/share/" />
+                <data android:scheme="http" android:host="*" android:pathPrefix="/share/" />
+            </intent-filter>
         </activity>
         <service
             android:name=".download.ExplorerDownloadService"

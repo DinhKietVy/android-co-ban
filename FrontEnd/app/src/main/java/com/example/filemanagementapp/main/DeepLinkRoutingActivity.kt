@@ -36,7 +36,9 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
         val data = intent.data
 
         if (Intent.ACTION_VIEW == action && data != null) {
+            val pathSegments = data.pathSegments.orEmpty()
             val token = data.getQueryParameter("token")
+                ?: if (pathSegments.size >= 2 && pathSegments[0] == "share") pathSegments[1] else null
             val owner = data.getQueryParameter("owner")
             val path = data.getQueryParameter("path")
 

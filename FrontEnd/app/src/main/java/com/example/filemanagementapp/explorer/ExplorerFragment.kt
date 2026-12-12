@@ -1111,23 +1111,36 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
         }
         
         var isRestricted = true
+        var currentPublicToken: String? = null
         
         val btnCopyLink = view.findViewById<View>(R.id.btnCopyLink)
         btnCopyLink.setOnClickListener {
             if (isRestricted) {
-                val internalLinkUrl = "filemanagementapp://file?owner=$username&path=${android.net.Uri.encode(item.path)}"
+                val baseUrl = com.example.filemanagementapp.BuildConfig.API_BASE_URL.trimEnd('/')
+                val internalLinkUrl = "$baseUrl/share/internal?owner=${android.net.Uri.encode(username)}&path=${android.net.Uri.encode(item.path)}"
                 val clipboard = requireContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 val clip = android.content.ClipData.newPlainText("Internal Link", internalLinkUrl)
                 clipboard.setPrimaryClip(clip)
                 android.widget.Toast.makeText(requireContext(), getString(R.string.share_toast_internal_link_copied), android.widget.Toast.LENGTH_LONG).show()
             } else {
-                viewModel.createPublicLink(item) { token ->
-                    if (!token.isNullOrEmpty()) {
-                        val publicLinkUrl = "filemanagementapp://file?token=$token"
-                        val clipboard = requireContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        val clip = android.content.ClipData.newPlainText("Public Link", publicLinkUrl)
-                        clipboard.setPrimaryClip(clip)
-                        android.widget.Toast.makeText(requireContext(), getString(R.string.share_toast_public_link_copied, publicLinkUrl), android.widget.Toast.LENGTH_LONG).show()
+                val baseUrl = com.example.filemanagementapp.BuildConfig.API_BASE_URL.trimEnd('/')
+                val existingToken = currentPublicToken
+                if (!existingToken.isNullOrBlank()) {
+                    val publicLinkUrl = "$baseUrl/share/$existingToken"
+                    val clipboard = requireContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val clip = android.content.ClipData.newPlainText("Public Link", publicLinkUrl)
+                    clipboard.setPrimaryClip(clip)
+                    android.widget.Toast.makeText(requireContext(), getString(R.string.share_toast_public_link_copied, publicLinkUrl), android.widget.Toast.LENGTH_LONG).show()
+                } else {
+                    viewModel.createPublicLink(item) { token ->
+                        if (!token.isNullOrEmpty()) {
+                            currentPublicToken = token
+                            val publicLinkUrl = "$baseUrl/share/$token"
+                            val clipboard = requireContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            val clip = android.content.ClipData.newPlainText("Public Link", publicLinkUrl)
+                            clipboard.setPrimaryClip(clip)
+                            android.widget.Toast.makeText(requireContext(), getString(R.string.share_toast_public_link_copied, publicLinkUrl), android.widget.Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
@@ -1143,11 +1156,13 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
             if (!isAdded) return@checkPublicLinkStatus
             if (activeLink != null) {
                 isRestricted = false
+                currentPublicToken = activeLink.token
                 generalAccessTitle.text = getString(R.string.share_general_anyone_with_link)
                 generalAccessSubtitle.text = getString(R.string.share_general_anyone_with_link_desc)
                 generalAccessIcon.setImageResource(R.drawable.ic_link)
             } else {
                 isRestricted = true
+                currentPublicToken = null
                 generalAccessTitle.text = getString(R.string.share_general_restricted)
                 generalAccessSubtitle.text = getString(R.string.share_general_restricted_desc)
                 generalAccessIcon.setImageResource(R.drawable.lock)
@@ -1175,6 +1190,7 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
             popupView.findViewById<View>(R.id.menuRestricted).setOnClickListener {
                 popupWindow.dismiss()
                 isRestricted = true
+                currentPublicToken = null
                 generalAccessTitle.text = getString(R.string.share_general_restricted)
                 generalAccessSubtitle.text = getString(R.string.share_general_restricted_desc)
                 generalAccessIcon.setImageResource(R.drawable.lock)
@@ -1214,6 +1230,7 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
                         ) { token ->
                             if (!token.isNullOrEmpty()) {
                                 isRestricted = false
+                                currentPublicToken = token
                                 generalAccessTitle.text = getString(R.string.share_general_anyone_with_link)
                                 generalAccessSubtitle.text = getString(R.string.share_general_anyone_with_link_desc)
                                 generalAccessIcon.setImageResource(R.drawable.ic_link)
