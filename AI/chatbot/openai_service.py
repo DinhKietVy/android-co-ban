@@ -43,7 +43,7 @@ def get_db_connection():
         "DRIVER={ODBC Driver 17 for SQL Server};"
         f"SERVER={server};DATABASE={database};"
         f"UID={db_user};PWD={password};"
-        "TrustServerCertificate=no;Encrypt=yes;"
+        "TrustServerCertificate=yes;Encrypt=no;"
     )
     return pyodbc.connect(conn_str)
 
