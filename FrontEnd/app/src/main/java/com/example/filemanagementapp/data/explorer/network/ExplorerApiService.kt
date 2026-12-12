@@ -127,6 +127,9 @@ interface ExplorerApiService {
         @Body request: com.example.filemanagementapp.data.explorer.model.PublicLinkDeleteRequest
     ): Response<ExplorerMutationResponse>
 
+    @retrofit2.http.GET("api/public-link/my-links")
+    suspend fun getMyPublicLinks(): Response<com.example.filemanagementapp.data.explorer.model.MyPublicLinksResponse>
+
     @retrofit2.http.GET("api/public-link/{token}/info")
     suspend fun getPublicLinkInfo(
         @retrofit2.http.Path("token") token: String

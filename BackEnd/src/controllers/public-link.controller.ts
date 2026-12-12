@@ -360,13 +360,23 @@ export const deletePublicLink = async (req: AuthRequest, res: Response): Promise
                     WHERE token = @token AND owner_id = @owner_id
                 `);
         } else if (filePath) {
-            // Thu hồi theo đường dẫn file
+            // Thu hồi theo đường dẫn file (hỗ trợ cả dạng tương đối và dạng có prefix username/)
+            const userResult = await pool.request()
+                .input('id', sql.Int, userId)
+                .query('SELECT username FROM users WHERE id = @id');
+            const ownerUsername = userResult.recordset[0]?.username || '';
+            const cleanInput = String(filePath).replace(/\\/g, '/').replace(/^\/+/, '');
+            const prefixedPath = ownerUsername && !cleanInput.startsWith(ownerUsername + '/')
+                ? `${ownerUsername}/${cleanInput}`
+                : cleanInput;
+
             deleteResult = await pool.request()
                 .input('owner_id', sql.Int, userId)
-                .input('file_path', sql.VarChar(255), String(filePath))
+                .input('file_path_1', sql.VarChar(255), cleanInput)
+                .input('file_path_2', sql.VarChar(255), prefixedPath)
                 .query(`
                     DELETE FROM public_links
-                    WHERE owner_id = @owner_id AND file_path = @file_path
+                    WHERE owner_id = @owner_id AND (file_path = @file_path_1 OR file_path = @file_path_2)
                 `);
         } else {
             res.status(400).json({ error: 'Can cung cap token hoac filePath' });
@@ -397,23 +407,32 @@ export const getMyPublicLinks = async (req: AuthRequest, res: Response): Promise
         }
 
         const pool = await connectDB();
+        await ensurePublicLinkSchema(pool);
         const result = await pool.request()
             .input('owner_id', sql.Int, userId)
             .query(`
-                SELECT token, file_path, created_at, expires_at
+                SELECT token, file_path, created_at, expires_at, password_hash, is_one_time, download_count
                 FROM public_links
                 WHERE owner_id = @owner_id
                 ORDER BY created_at DESC
             `);
 
-        const links = result.recordset.map((row) => ({
-            token: row.token,
-            filePath: row.file_path,
-            fileName: path.basename(row.file_path),
-            createdAt: row.created_at,
-            expiresAt: row.expires_at ?? null,
-            isExpired: isLinkExpired(row.expires_at),
-        }));
+        const links = result.recordset.map((row) => {
+            const isOneTime = Boolean(row.is_one_time);
+            const downloadCount = Number(row.download_count || 0);
+            return {
+                token: row.token,
+                filePath: row.file_path,
+                fileName: path.basename(row.file_path),
+                createdAt: row.created_at,
+                expiresAt: row.expires_at ?? null,
+                isExpired: isLinkExpired(row.expires_at),
+                hasPassword: Boolean(row.password_hash),
+                isOneTime,
+                downloadCount,
+                isExhausted: isOneTime && downloadCount >= 1,
+            };
+        });
 
         res.json({ data: links });
     } catch (error: any) {

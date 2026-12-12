@@ -555,6 +555,15 @@ class ExplorerViewModel(
         }
     }
 
+    fun checkPublicLinkStatus(
+        item: ExplorerItem,
+        onResult: (com.example.filemanagementapp.data.explorer.model.MyPublicLinkItem?) -> Unit
+    ) {
+        viewModelScope.launch {
+            onResult(repository.getActivePublicLink(username, item.path))
+        }
+    }
+
     fun convertFile(item: ExplorerItem, targetFormat: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(processingState = ProcessingState.CONVERTING) }

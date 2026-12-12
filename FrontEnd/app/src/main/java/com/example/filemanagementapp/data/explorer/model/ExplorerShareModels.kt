@@ -57,3 +57,18 @@ data class PublicLinkDeleteRequest(
     @SerializedName("username") val username: String,
     @SerializedName("filePath") val filePath: String
 )
+
+data class MyPublicLinkItem(
+    @SerializedName("token") val token: String,
+    @SerializedName("filePath") val filePath: String,
+    @SerializedName("fileName") val fileName: String? = null,
+    @SerializedName("expiresAt") val expiresAt: String? = null,
+    @SerializedName("isExpired") val isExpired: Boolean = false,
+    @SerializedName("hasPassword") val hasPassword: Boolean = false,
+    @SerializedName("isOneTime") val isOneTime: Boolean = false,
+    @SerializedName("isExhausted") val isExhausted: Boolean = false
+)
+
+data class MyPublicLinksResponse(
+    @SerializedName("data") val data: List<MyPublicLinkItem> = emptyList()
+)

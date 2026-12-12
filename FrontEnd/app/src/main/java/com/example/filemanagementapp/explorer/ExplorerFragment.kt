@@ -1138,12 +1138,20 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
         val generalAccessTitle = view.findViewById<TextView>(R.id.generalAccessTitle)
         val generalAccessSubtitle = view.findViewById<TextView>(R.id.generalAccessSubtitle)
         val generalAccessIcon = view.findViewById<ImageView>(R.id.generalAccessIcon)
-        
-        // Cập nhật giao diện tạm thời nếu có public link (nếu API có trả về)
-        if (!isRestricted) {
-            generalAccessTitle.text = getString(R.string.share_general_anyone_with_link)
-            generalAccessSubtitle.text = getString(R.string.share_general_anyone_with_link_desc)
-            generalAccessIcon.setImageResource(R.drawable.ic_link)
+
+        viewModel.checkPublicLinkStatus(item) { activeLink ->
+            if (!isAdded) return@checkPublicLinkStatus
+            if (activeLink != null) {
+                isRestricted = false
+                generalAccessTitle.text = getString(R.string.share_general_anyone_with_link)
+                generalAccessSubtitle.text = getString(R.string.share_general_anyone_with_link_desc)
+                generalAccessIcon.setImageResource(R.drawable.ic_link)
+            } else {
+                isRestricted = true
+                generalAccessTitle.text = getString(R.string.share_general_restricted)
+                generalAccessSubtitle.text = getString(R.string.share_general_restricted_desc)
+                generalAccessIcon.setImageResource(R.drawable.lock)
+            }
         }
         
         btnChangeGeneralAccess.setOnClickListener { anchor ->

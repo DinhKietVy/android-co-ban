@@ -597,6 +597,29 @@ class ExplorerRepository(
         }
     }
 
+    suspend fun getActivePublicLink(
+        username: String,
+        filePath: String
+    ): com.example.filemanagementapp.data.explorer.model.MyPublicLinkItem? = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = explorerApiService.getMyPublicLinks()
+            if (!response.isSuccessful) return@runCatching null
+            val links = response.body()?.data.orEmpty()
+            val cleanTarget = filePath.replace('\\', '/').trimStart('/')
+            val prefixedTarget = if (username.isNotBlank() && !cleanTarget.startsWith("$username/")) {
+                "$username/$cleanTarget"
+            } else {
+                cleanTarget
+            }
+            links.firstOrNull { link ->
+                if (link.isExpired || link.isExhausted) return@firstOrNull false
+                val normalized = link.filePath.replace('\\', '/').trimStart('/')
+                normalized.equals(cleanTarget, ignoreCase = true) ||
+                    normalized.equals(prefixedTarget, ignoreCase = true)
+            }
+        }.getOrNull()
+    }
+
     fun buildChildPath(parentPath: String, childName: String): String {
         return joinPath(parentPath, childName)
     }
