@@ -485,7 +485,7 @@ class ExplorerRepository(
                             size = file.size?.let(::formatSize),
                             sizeBytes = file.size,
                             previewUrl = buildPreviewUrl(username.orEmpty(), joinPath(normalizedFolder, fileName), parseEpochMillis(file.modifiedAt)),
-                            isImagePreviewable = !isEnc && isImageFile(logicalName),
+                            isImagePreviewable = isImageFile(logicalName),
                             fallbackIconRes = resolveFallbackIcon(logicalName),
                             tags = buildFileTags(logicalName)
                         )

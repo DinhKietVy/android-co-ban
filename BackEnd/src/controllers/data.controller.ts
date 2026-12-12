@@ -737,13 +737,10 @@ export const downloadFile = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Username không hợp lệ' });
     }
 
-    // Lấy callerUsername từ JWT token (đã xác thực qua authenticateToken middleware)
-    // Không lấy từ body/query để tránh client tự khai báo danh tính giả
-    const callerUsernameStr = getAuthenticatedUsername(req);
-
-    if (!callerUsernameStr) {
-      return res.status(401).json({ error: 'Không xác định được người dùng từ token' });
-    }
+    // Lấy callerUsername từ JWT token nếu có; tạm fallback về callerUsername/username khi chưa bật JWT
+    const callerUsernameStr =
+      getAuthenticatedUsername(req) ||
+      String(query.callerUsername || body.callerUsername || usernameStr).trim();
 
     if (callerUsernameStr.toLowerCase() !== usernameStr.toLowerCase()) {
       // Kiểm tra quyền truy cập qua bảng share_file

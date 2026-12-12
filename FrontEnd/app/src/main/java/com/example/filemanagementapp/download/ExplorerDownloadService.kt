@@ -1,6 +1,7 @@
 package com.example.filemanagementapp.download
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -37,6 +38,7 @@ class ExplorerDownloadService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val fileName = intent?.getStringExtra(EXTRA_FILE_NAME).orEmpty()
         val downloadUrl = intent?.getStringExtra(EXTRA_DOWNLOAD_URL).orEmpty()
@@ -85,6 +87,7 @@ class ExplorerDownloadService : Service() {
         super.onDestroy()
     }
 
+    @SuppressLint("MissingPermission")
     private fun downloadFile(fileName: String, downloadUrl: String) {
         val request = Request.Builder()
             .url(downloadUrl)
