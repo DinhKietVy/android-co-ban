@@ -38,20 +38,16 @@ class PreviewActionHandler(
     fun share(item: ExplorerItem) {
         activity.lifecycleScope.launch {
             try {
+                val logicalName = item.displayName
                 val localFile = java.io.File(
                     android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
-                    item.name
+                    logicalName
                 )
                 val fileToShare = if (localFile.exists()) {
                     localFile
                 } else {
                     withContext(Dispatchers.IO) {
-                        val request = okhttp3.Request.Builder().url(item.previewUrl!!).build()
-                        val response = ExplorerNetworkModule.okHttpClient.newCall(request).execute()
-                        val bytes = response.body?.bytes() ?: throw Exception("Failed to download")
-                        val cacheFile = java.io.File(cacheDir, item.name)
-                        cacheFile.writeBytes(bytes)
-                        cacheFile
+                        downloadDecryptedToCache(item, logicalName)
                     }
                 }
 
@@ -60,7 +56,7 @@ class PreviewActionHandler(
                     "${activity.packageName}.fileprovider",
                     fileToShare
                 )
-                val mimeType = java.net.URLConnection.guessContentTypeFromName(item.name) ?: "*/*"
+                val mimeType = java.net.URLConnection.guessContentTypeFromName(logicalName) ?: "*/*"
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = mimeType
                     putExtra(Intent.EXTRA_STREAM, uri)
@@ -78,23 +74,13 @@ class PreviewActionHandler(
     }
 
     fun openExternally(item: ExplorerItem, previewLoadingIndicator: View) {
-        val previewUrl = item.previewUrl ?: return
+        if (item.previewUrl.isNullOrBlank()) return
         previewLoadingIndicator.visibility = View.VISIBLE
         activity.lifecycleScope.launch {
             try {
-                val fileBytes = withContext(Dispatchers.IO) {
-                    val request = okhttp3.Request.Builder()
-                        .url(previewUrl)
-                        .addHeader("ngrok-skip-browser-warning", "69420")
-                        .build()
-                    val response = ExplorerNetworkModule.okHttpClient.newCall(request).execute()
-                    if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
-                    response.body?.bytes() ?: throw Exception("Empty response")
-                }
-
-                val tempFile = java.io.File(cacheDir, "external_open_${item.name}")
-                withContext(Dispatchers.IO) {
-                    tempFile.writeBytes(fileBytes)
+                val logicalName = item.displayName
+                val tempFile = withContext(Dispatchers.IO) {
+                    downloadDecryptedToCache(item, "external_open_$logicalName")
                 }
 
                 val uri = androidx.core.content.FileProvider.getUriForFile(
@@ -128,6 +114,56 @@ class PreviewActionHandler(
         }
     }
 
+    private fun downloadDecryptedToCache(item: ExplorerItem, targetFileName: String): java.io.File {
+        val url = item.previewUrl ?: throw Exception("Missing preview URL")
+        val safeTargetName = targetFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val rawFile = java.io.File(cacheDir, "raw_${System.currentTimeMillis()}_$safeTargetName")
+        val finalFile = java.io.File(cacheDir, safeTargetName)
+        try {
+            val request = okhttp3.Request.Builder()
+                .url(url)
+                .addHeader("ngrok-skip-browser-warning", "69420")
+                .build()
+            ExplorerNetworkModule.okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
+                val body = response.body ?: throw Exception("Empty response")
+                rawFile.outputStream().use { out ->
+                    body.byteStream().use { input ->
+                        input.copyTo(out, bufferSize = 64 * 1024)
+                    }
+                }
+            }
+
+            if (com.example.filemanagementapp.security.E2eeCryptoManager.isE2eeFile(rawFile)) {
+                val accountId = item.ownerUsername?.takeIf { it.isNotBlank() } ?: username
+                val parsedUri = android.net.Uri.parse(url)
+                val keyParam = parsedUri.getQueryParameter("k")
+                    ?: parsedUri.fragment?.substringAfter("k=", "")?.substringBefore('&')
+                val overrideKey = keyParam?.takeIf { it.isNotBlank() }?.let {
+                    com.example.filemanagementapp.security.E2eeCryptoManager.decodeKeyFromUrlParam(it)
+                }
+                finalFile.outputStream().use { out ->
+                    com.example.filemanagementapp.security.E2eeCryptoManager.decryptFileToStream(
+                        encFile = rawFile,
+                        output = out,
+                        accountId = accountId,
+                        overrideKey = overrideKey
+                    )
+                }
+                rawFile.delete()
+            } else {
+                if (!rawFile.renameTo(finalFile)) {
+                    rawFile.copyTo(finalFile, overwrite = true)
+                    rawFile.delete()
+                }
+            }
+            return finalFile
+        } catch (t: Throwable) {
+            rawFile.delete()
+            throw t
+        }
+    }
+
     fun rename(item: ExplorerItem) {
         val view = activity.layoutInflater.inflate(R.layout.dialog_input, null)
         val inputLayout = view.findViewById<com.google.android.material.textfield.TextInputLayout>(R.id.dialogInputLayout)
@@ -135,8 +171,9 @@ class PreviewActionHandler(
 
         inputLayout.hint = activity.getString(R.string.explorer_dialog_rename_hint)
         val isFile = item.type == ExplorerItem.Type.FILE
-        val nameWithoutExt = if (isFile) item.name.substringBeforeLast('.', item.name) else item.name
-        val extension = if (isFile && item.name.contains('.')) "." + item.name.substringAfterLast('.', "") else ""
+        val logicalName = item.displayName
+        val nameWithoutExt = if (isFile) logicalName.substringBeforeLast('.', logicalName) else logicalName
+        val extension = if (isFile && logicalName.contains('.')) "." + logicalName.substringAfterLast('.', "") else ""
 
         input.setText(nameWithoutExt)
         input.setSelection(nameWithoutExt.length)
@@ -146,9 +183,14 @@ class PreviewActionHandler(
             .setView(view)
             .setNegativeButton(R.string.explorer_dialog_cancel, null)
             .setPositiveButton(R.string.explorer_dialog_confirm) { _, _ ->
-                val newNameInput = input.text?.toString().orEmpty()
+                val newNameInput = input.text?.toString().orEmpty().trim()
                 if (newNameInput.isBlank()) return@setPositiveButton
-                val newName = newNameInput + extension
+                val logicalNewName = newNameInput + extension
+                val newName = if (item.isEncryptedFile && !logicalNewName.endsWith(".enc", ignoreCase = true)) {
+                    "$logicalNewName.enc"
+                } else {
+                    logicalNewName
+                }
                 activity.lifecycleScope.launch {
                     explorerRepository.renameItem(username, item, newName)
                         .onSuccess {

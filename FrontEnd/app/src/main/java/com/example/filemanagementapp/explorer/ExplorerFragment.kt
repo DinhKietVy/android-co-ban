@@ -1,6 +1,7 @@
 package com.example.filemanagementapp.explorer
 
 import android.Manifest
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -120,7 +121,18 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
     private lateinit var deleteSelectedButton: View
     private var currentDownloadProgress: ExplorerDownloadProgress? = null
     private var pendingDownloadItem: ExplorerItem? = null
+    private var pendingVaultImportItem: ExplorerItem? = null
     private var convertingDialog: androidx.appcompat.app.AlertDialog? = null
+
+    private val vaultImportLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val itemToDelete = pendingVaultImportItem
+        pendingVaultImportItem = null
+        if (result.resultCode == Activity.RESULT_OK && itemToDelete != null) {
+            viewModel.permanentlyDeleteAfterVaultMove(itemToDelete)
+        }
+    }
 
     private val googleDriveSignInLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -1000,7 +1012,7 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
         val view = android.view.LayoutInflater.from(requireContext()).inflate(R.layout.bottom_sheet_share_manage, null)
         bottomSheet.setContentView(view)
 
-        view.findViewById<TextView>(R.id.shareItemName).text = item.name
+        view.findViewById<TextView>(R.id.shareItemName).text = item.displayName
         
         val input = view.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.shareUsernameInput)
         val radioGroup = view.findViewById<android.widget.RadioGroup>(R.id.sharePermissionGroup)
@@ -1272,31 +1284,61 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
     }
 
     private fun showDlpMoveToVaultDialog(item: ExplorerItem, detectedTypes: String) {
+        val logicalName = item.displayName
         com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.dlp_move_to_vault_title)
-            .setMessage(getString(R.string.dlp_move_to_vault_message, detectedTypes, item.name))
+            .setMessage(getString(R.string.dlp_move_to_vault_message, detectedTypes, logicalName))
             .setPositiveButton(R.string.dlp_move_to_vault_action) { _, _ ->
                 val downloadUrl = item.previewUrl ?: return@setPositiveButton
                 viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                     val tempFile = runCatching {
-                        val request = okhttp3.Request.Builder().url(downloadUrl).get().build()
-                        val bytes = com.example.filemanagementapp.data.explorer.network.ExplorerNetworkModule
-                            .okHttpClient.newCall(request).execute().use { resp ->
-                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                                resp.body?.bytes() ?: error("Empty body")
-                            }
                         val dir = java.io.File(requireContext().cacheDir, "vault_import").apply {
                             if (!exists()) mkdirs()
                         }
-                        val safeName = item.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                        java.io.File(dir, "${System.currentTimeMillis()}_$safeName").apply {
-                            writeBytes(bytes)
+                        val safeName = logicalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val rawFile = java.io.File(dir, "raw_${System.currentTimeMillis()}_$safeName")
+                        val finalFile = java.io.File(dir, "${System.currentTimeMillis()}_$safeName")
+                        try {
+                            val request = okhttp3.Request.Builder().url(downloadUrl).get().build()
+                            com.example.filemanagementapp.data.explorer.network.ExplorerNetworkModule
+                                .okHttpClient.newCall(request).execute().use { resp ->
+                                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                    val body = resp.body ?: error("Empty body")
+                                    rawFile.outputStream().use { out ->
+                                        body.byteStream().use { input ->
+                                            input.copyTo(out, bufferSize = 64 * 1024)
+                                        }
+                                    }
+                                }
+                            if (com.example.filemanagementapp.security.E2eeCryptoManager.isE2eeFile(rawFile)) {
+                                val accountId = item.ownerUsername?.takeIf { it.isNotBlank() } ?: username
+                                finalFile.outputStream().use { out ->
+                                    com.example.filemanagementapp.security.E2eeCryptoManager.decryptFileToStream(
+                                        encFile = rawFile,
+                                        output = out,
+                                        accountId = accountId
+                                    )
+                                }
+                                rawFile.delete()
+                                finalFile
+                            } else {
+                                if (!rawFile.renameTo(finalFile)) {
+                                    rawFile.copyTo(finalFile, overwrite = true)
+                                    rawFile.delete()
+                                }
+                                finalFile
+                            }
+                        } catch (t: Throwable) {
+                            rawFile.delete()
+                            finalFile.delete()
+                            throw t
                         }
                     }.getOrNull()
 
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
                         if (tempFile != null) {
-                            startActivity(
+                            pendingVaultImportItem = item
+                            vaultImportLauncher.launch(
                                 Intent(requireContext(), com.example.filemanagementapp.vault.SecureVaultActivity::class.java).apply {
                                     putExtra(
                                         com.example.filemanagementapp.vault.SecureVaultActivity.EXTRA_IMPORT_LOCAL_PATH,
@@ -1304,7 +1346,7 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
                                     )
                                     putExtra(
                                         com.example.filemanagementapp.vault.SecureVaultActivity.EXTRA_IMPORT_FILE_NAME,
-                                        item.name
+                                        logicalName
                                     )
                                 }
                             )

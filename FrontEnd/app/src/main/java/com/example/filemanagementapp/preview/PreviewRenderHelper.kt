@@ -393,7 +393,13 @@ class PreviewRenderHelper(
                                 }
                                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                                     previewLoadingIndicator.visibility = View.GONE
-                                    android.widget.Toast.makeText(activity, "Error playing media", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.util.Log.e("PreviewRenderHelper", "ExoPlayer error: ${error.errorCodeName}", error)
+                                    val detail = error.cause?.message ?: error.message ?: ""
+                                    android.widget.Toast.makeText(
+                                        activity,
+                                        "Error playing media (${error.errorCodeName}): $detail",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
                                 }
                                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                                     if (activity is FilePreviewActivity) {
@@ -515,18 +521,7 @@ class PreviewRenderHelper(
                 try {
                     val content = withContext(Dispatchers.IO) {
                         if (previewUrl == null) throw Exception("Preview URL is missing")
-                        if (previewUrl.startsWith("file://")) {
-                            val filePath = Uri.parse(previewUrl).path ?: previewUrl.removePrefix("file://")
-                            File(filePath).readText()
-                        } else {
-                            val request = okhttp3.Request.Builder()
-                                .url(previewUrl)
-                                .addHeader("ngrok-skip-browser-warning", "69420")
-                                .build()
-                            val response = ExplorerNetworkModule.okHttpClient.newCall(request).execute()
-                            if (!response.isSuccessful) throw Exception("HTTP ${response.code}: ${response.message}")
-                            response.body?.string() ?: throw Exception("Empty response body")
-                        }
+                        readPreviewBytes(previewUrl).toString(Charsets.UTF_8)
                     }
                     val finalHtml = if (extension == "html" || content.contains("<html") || content.contains("<body") || content.contains("<p>")) {
                         content
@@ -592,18 +587,7 @@ class PreviewRenderHelper(
             activity.lifecycleScope.launch {
                 try {
                     val fileBytes = withContext(Dispatchers.IO) {
-                        if (previewUrl.startsWith("file://")) {
-                            val filePath = Uri.parse(previewUrl).path ?: previewUrl.removePrefix("file://")
-                            File(filePath).readBytes()
-                        } else {
-                            val request = okhttp3.Request.Builder()
-                                .url(previewUrl)
-                                .addHeader("ngrok-skip-browser-warning", "69420")
-                                .build()
-                            val response = ExplorerNetworkModule.okHttpClient.newCall(request).execute()
-                            if (!response.isSuccessful) throw Exception("HTTP ${response.code}: ${response.message}")
-                            response.body?.bytes() ?: throw Exception("Empty response body")
-                        }
+                        readPreviewBytes(previewUrl)
                     }
                     
                     val tempFile = File(activity.cacheDir, "temp_preview.${if(isPdfType) "pdf" else "docx"}")
@@ -648,13 +632,13 @@ class PreviewRenderHelper(
         } else {
             previewUnsupported.visibility = View.VISIBLE
             openExternallyButton.setOnClickListener(onOpenExternally)
-            if (isArchive) {
+            if (isArchive && item?.isEncryptedFile != true) {
                 extractButton.visibility = View.VISIBLE
                 extractButton.setOnClickListener { onExtract() }
             } else {
                 extractButton.visibility = View.GONE
             }
-            val isConvertible = extension in listOf("xlsx", "xls", "pptx", "ppt", "doc", "docx")
+            val isConvertible = item?.isEncryptedFile != true && extension in listOf("xlsx", "xls", "pptx", "ppt", "doc", "docx")
             if (isConvertible) {
                 previewConvertPdfButton.visibility = View.VISIBLE
                 previewConvertPdfButton.setOnClickListener {
@@ -771,23 +755,14 @@ class PreviewRenderHelper(
             try {
                 val fileBytes = withContext(Dispatchers.IO) {
                     if (previewUrl == null) throw Exception("Preview URL is missing")
-                    if (previewUrl.startsWith("file://")) {
-                        val filePath = Uri.parse(previewUrl).path ?: previewUrl.removePrefix("file://")
-                        File(filePath).readBytes()
+                    val targetUrl = if (previewUrl.startsWith("file://") || previewUrl.startsWith("content://")) {
+                        previewUrl
+                    } else if (previewUrl.contains("?")) {
+                        "$previewUrl&t=${System.currentTimeMillis()}"
                     } else {
-                        val urlWithTimestamp = if (previewUrl.contains("?")) {
-                            "$previewUrl&t=${System.currentTimeMillis()}"
-                        } else {
-                            "$previewUrl?t=${System.currentTimeMillis()}"
-                        }
-                        val request = okhttp3.Request.Builder()
-                            .url(urlWithTimestamp)
-                            .addHeader("ngrok-skip-browser-warning", "69420")
-                            .build()
-                        val response = ExplorerNetworkModule.okHttpClient.newCall(request).execute()
-                        if (!response.isSuccessful) throw Exception("HTTP ${response.code}: ${response.message}")
-                        response.body?.bytes() ?: throw Exception("Empty body")
+                        "$previewUrl?t=${System.currentTimeMillis()}"
                     }
+                    readPreviewBytes(targetUrl)
                 }
                 withContext(Dispatchers.IO) {
                     tempFile.writeBytes(fileBytes)
@@ -866,6 +841,28 @@ class PreviewRenderHelper(
             if (tempMediaAudio.exists()) tempMediaAudio.delete()
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+    }
+
+    private fun readPreviewBytes(url: String): ByteArray {
+        return when {
+            url.startsWith("file://") -> {
+                val filePath = Uri.parse(url).path ?: url.removePrefix("file://")
+                File(filePath).readBytes()
+            }
+            url.startsWith("content://") -> {
+                activity.contentResolver.openInputStream(Uri.parse(url))?.use { it.readBytes() }
+                    ?: throw Exception("Cannot open decrypted preview content")
+            }
+            else -> {
+                val request = okhttp3.Request.Builder()
+                    .url(url)
+                    .addHeader("ngrok-skip-browser-warning", "69420")
+                    .build()
+                val response = ExplorerNetworkModule.okHttpClient.newCall(request).execute()
+                if (!response.isSuccessful) throw Exception("HTTP ${response.code}: ${response.message}")
+                response.body?.bytes() ?: throw Exception("Empty response body")
+            }
         }
     }
 }

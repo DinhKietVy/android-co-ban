@@ -30,7 +30,7 @@ data class AiFeaturesSettings(
 data class AppSecuritySettings(
     val biometricLockEnabled: Boolean = false,
     val screenSecurityEnabled: Boolean = true,
-    val e2eeUploadEnabled: Boolean = true
+    val e2eeUploadEnabled: Boolean = false
 )
 
 class SettingsPreferencesRepository(private val context: Context) {
@@ -87,7 +87,7 @@ class SettingsPreferencesRepository(private val context: Context) {
             AppSecuritySettings(
                 biometricLockEnabled = preferences[Keys.biometricLockEnabled] ?: false,
                 screenSecurityEnabled = preferences[Keys.screenSecurityEnabled] ?: true,
-                e2eeUploadEnabled = preferences[Keys.e2eeUploadEnabled] ?: true
+                e2eeUploadEnabled = preferences[Keys.e2eeUploadEnabled] ?: false
             )
         }
 

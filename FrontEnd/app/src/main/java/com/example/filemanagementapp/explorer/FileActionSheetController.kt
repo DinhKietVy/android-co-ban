@@ -189,15 +189,15 @@ class FileActionSheetController(
         actionDelete.visibility = if (config.showDelete) View.VISIBLE else View.GONE
         actionAi.visibility = if (config.showAi) View.VISIBLE else View.GONE
         
-        val ext = item.name.substringAfterLast('.', "").lowercase()
-        val canConvert = item.type == ExplorerItem.Type.FILE && getSupportedFormats(ext).isNotEmpty()
+        val ext = item.displayName.substringAfterLast('.', "").lowercase()
+        val canConvert = !item.isEncryptedFile && item.type == ExplorerItem.Type.FILE && getSupportedFormats(ext).isNotEmpty()
         actionConvert.visibility = if (config.showConvert && canConvert) View.VISIBLE else View.GONE
 
         val isArchive = ext in listOf("zip", "rar", "7z", "tar", "gz")
         val canCompress = !isArchive
         actionCompress.visibility = if (config.showCompress && canCompress) View.VISIBLE else View.GONE
 
-        val canExtract = item.type == ExplorerItem.Type.FILE && ext == "zip"
+        val canExtract = !item.isEncryptedFile && item.type == ExplorerItem.Type.FILE && ext == "zip"
         actionExtract.visibility = if (config.showExtract && canExtract) View.VISIBLE else View.GONE
 
         bottomSheetTagsContainer.removeAllViews()

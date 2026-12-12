@@ -299,6 +299,7 @@ class SecureVaultActivity : AppCompatActivity() {
             vaultRepository.addLocalFile(sourceFile, fileName, mimeType, dek)
                 .onSuccess { added ->
                     sourceFile.delete()
+                    setResult(RESULT_OK)
                     Toast.makeText(
                         this@SecureVaultActivity,
                         getString(R.string.vault_file_encrypted, added.originalName),

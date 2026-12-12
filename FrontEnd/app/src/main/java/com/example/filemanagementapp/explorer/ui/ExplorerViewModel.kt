@@ -378,10 +378,15 @@ class ExplorerViewModel(
     }
 
     fun renameItem(item: ExplorerItem, newName: String) {
-        val sanitizedName = newName.trim()
-        if (sanitizedName.isBlank()) {
+        val rawName = newName.trim()
+        if (rawName.isBlank()) {
             emitMessage(UiText.StringResource(R.string.error_empty_new_name))
             return
+        }
+        val sanitizedName = if (item.isEncryptedFile && !rawName.endsWith(".enc", ignoreCase = true)) {
+            "$rawName.enc"
+        } else {
+            rawName
         }
 
         viewModelScope.launch {
@@ -717,6 +722,27 @@ class ExplorerViewModel(
         }
     }
 
+    fun permanentlyDeleteAfterVaultMove(item: ExplorerItem) {
+        viewModelScope.launch {
+            repository.deleteItem(username = username, item = item)
+                .onSuccess {
+                    favoriteLocalRepository.deletePath(
+                        username = username,
+                        path = item.path,
+                        isFolder = item.type == ExplorerItem.Type.FOLDER
+                    )
+                    directoryCacheLocalRepository.invalidateDirectory(
+                        username = username,
+                        folderPath = _uiState.value.currentFolder
+                    )
+                    refreshCurrentDirectory()
+                }
+                .onFailure { throwable ->
+                    emitMessage(UiText.DynamicString(throwable.message ?: "Không thể xóa bản gốc"))
+                }
+        }
+    }
+
     fun deleteItem(item: ExplorerItem) {
         viewModelScope.launch {
             // Ensure trash exists (ignore error if it already exists)
@@ -1044,17 +1070,18 @@ class ExplorerViewModel(
                             detectedTypes = detectedTypes.ifBlank { "PII" }
                         )
                     )
-                }
-                _events.emit(
-                    ExplorerUiEvent.OpenPreview(
-                        item = item,
-                        username = username,
-                        analyzedImagePath = result.previewImagePath,
-                        ocrText = result.texts.joinToString(separator = "\n"),
-                        aiTags = result.tags,
-                        showAiPanel = true
+                } else {
+                    _events.emit(
+                        ExplorerUiEvent.OpenPreview(
+                            item = item,
+                            username = username,
+                            analyzedImagePath = result.previewImagePath,
+                            ocrText = result.texts.joinToString(separator = "\n"),
+                            aiTags = result.tags,
+                            showAiPanel = true
+                        )
                     )
-                )
+                }
             }.onFailure { throwable ->
                 emitMessage(UiText.DynamicString(throwable.message ?: "Error"))
             }.also {

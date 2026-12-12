@@ -579,13 +579,13 @@ class FilePreviewActivity : AppCompatActivity() {
             val menuAiLabel = popupView.findViewById<android.widget.TextView>(R.id.menuAiLabel)
             menuAiLabel.setText(if (item.aiAnalyzed) R.string.preview_action_reanalyze_ai else R.string.preview_action_ai)
             
-            val extension = item.name.substringAfterLast('.', "").lowercase()
+            val extension = item.displayName.substringAfterLast('.', "").lowercase()
             val isImage = extension in listOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
             val visibility = if (isImage) View.VISIBLE else View.GONE
             popupView.findViewById<View>(R.id.menuAi).visibility = visibility
             popupView.findViewById<View>(R.id.menuAiDivider)?.visibility = visibility
             
-            val isConvertible = extension in listOf("xlsx", "xls", "pptx", "ppt", "doc", "docx")
+            val isConvertible = !item.isEncryptedFile && extension in listOf("xlsx", "xls", "pptx", "ppt", "doc", "docx")
             popupView.findViewById<View>(R.id.menuConvert)?.visibility = if (isConvertible) View.VISIBLE else View.GONE
             
             
@@ -897,7 +897,28 @@ class FilePreviewActivity : AppCompatActivity() {
         
         previewRenderHelper.previewLoadingIndicator.visibility = View.VISIBLE
         lifecycleScope.launch {
-            val result = explorerRepository.updateFileContent(targetOwner, item.path, content)
+            val result = if (item.isEncryptedFile) {
+                withContext(Dispatchers.IO) {
+                    val rawTemp = File.createTempFile("txt-edit-raw-", ".tmp", cacheDir)
+                    val encTemp = File.createTempFile("txt-edit-enc-", ".enc", cacheDir)
+                    try {
+                        rawTemp.writeText(content, Charsets.UTF_8)
+                        E2eeCryptoManager.encryptFile(rawTemp, encTemp, accountId = targetOwner)
+                        val targetPath = item.path.substringBeforeLast('/', "")
+                        explorerRepository.uploadFile(
+                            username = targetOwner,
+                            targetPath = targetPath,
+                            fileUri = Uri.fromFile(encTemp),
+                            overrideFileName = item.name
+                        ).map { "Saved" }
+                    } finally {
+                        rawTemp.delete()
+                        encTemp.delete()
+                    }
+                }
+            } else {
+                explorerRepository.updateFileContent(targetOwner, item.path, content)
+            }
             previewRenderHelper.previewLoadingIndicator.visibility = View.GONE
             if (result.isSuccess) {
                 isModified = true

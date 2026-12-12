@@ -138,6 +138,7 @@ class TrashViewModel(
     }
 
     private fun ExplorerItem.toTrashItemModel(cleanName: String, analysis: com.example.filemanagementapp.data.local.ai.AiAnalysisCache?): TrashItemModel {
+        val logicalName = ExplorerItem.stripEncSuffix(cleanName)
         val millis = modifiedEpochMillis ?: 0L
         val daysPassed = (System.currentTimeMillis() - millis) / (1000 * 60 * 60 * 24)
         val daysLeft = maxOf(0, 30 - daysPassed).toInt()
@@ -145,7 +146,7 @@ class TrashViewModel(
         val trashType = when(type) {
             ExplorerItem.Type.FOLDER -> TrashItemModel.Type.FOLDER
             ExplorerItem.Type.FILE -> {
-                val ext = cleanName.substringAfterLast('.', "").lowercase()
+                val ext = logicalName.substringAfterLast('.', "").lowercase()
                 when(ext) {
                     "jpg", "jpeg", "png", "gif", "webp" -> TrashItemModel.Type.IMAGE
                     "mp4", "avi", "mov", "mkv" -> TrashItemModel.Type.VIDEO
@@ -168,7 +169,7 @@ class TrashViewModel(
         
         return TrashItemModel(
             id = id,
-            name = cleanName,
+            name = logicalName,
             type = trashType,
             deletedDate = modified,
             daysUntilRemoval = daysLeft,

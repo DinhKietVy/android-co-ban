@@ -1,6 +1,7 @@
 package com.example.filemanagementapp.explorer.network
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -37,6 +38,7 @@ class ExplorerUploadService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val fileUriString = intent?.getStringExtra(EXTRA_FILE_URI).orEmpty()
         val targetPath = intent?.getStringExtra(EXTRA_TARGET_PATH).orEmpty()
