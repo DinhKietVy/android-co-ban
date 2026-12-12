@@ -1,8 +1,11 @@
 // === database.ts ===
 import sql from 'mssql';
 import dotenv from 'dotenv';
+import { resolve } from 'path';
 
-dotenv.config();
+dotenv.config({
+  path: [resolve(__dirname, '../../.env.local'), resolve(__dirname, '../../.env')],
+});
 
 const dbConfig: sql.config = {
   user: process.env.DB_USER || 'myuser',

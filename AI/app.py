@@ -2,6 +2,11 @@ from contextlib import asynccontextmanager
 from io import BytesIO
 import json
 import sys
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().with_name(".env"))
 
 from fastapi import Request, HTTPException, FastAPI, UploadFile, File, Form, Body
 from fastapi.responses import StreamingResponse, JSONResponse
@@ -59,7 +64,7 @@ async def lifespan(app: FastAPI):
     print("Server đang tắt...")
 
 
-from security.transport import InternalAuthMiddleware
+from security.transport import InternalAuthMiddleware, is_local_docs_request
 from security.policy import PolicyViolation, guard_text, scan_text
 from security.dlp import scan_file
 
@@ -72,6 +77,8 @@ async def policy_error(request, exc):
 @app.middleware("http")
 async def verify_identity(request: Request, call_next):
     # InternalAuthMiddleware runs outside this middleware (registered below).
+    if is_local_docs_request(request.scope):
+        return await call_next(request)
     user = request.state.ai_user
     import re
     from urllib.parse import unquote

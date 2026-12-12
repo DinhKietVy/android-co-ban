@@ -1,21 +1,60 @@
 """HMAC authenticated internal transport; TLS still required off loopback."""
 import hashlib
 import hmac
+import ipaddress
 import os
 import time
 from collections import OrderedDict
+from starlette.datastructures import URL
 from starlette.responses import JSONResponse
+
+
+_DOCS_PATHS = frozenset({
+    "/docs", "/docs/", "/docs/oauth2-redirect",
+    "/redoc", "/redoc/", "/openapi.json",
+})
+
+
+def is_local_docs_request(scope):
+    """Allow reading API documentation directly on the AI host only."""
+    if (
+        scope.get("type") != "http"
+        or scope.get("method") not in {"GET", "HEAD"}
+        or scope.get("path") not in _DOCS_PATHS
+    ):
+        return False
+    # A local reverse proxy must not make remote requests look like local access.
+    if any(
+        name.lower() == b"forwarded" or name.lower().startswith(b"x-forwarded-")
+        for name, _ in scope.get("headers", [])
+    ):
+        return False
+    client = scope.get("client")
+    if not client:
+        return False
+    try:
+        return (
+            ipaddress.ip_address(client[0]).is_loopback
+            and URL(scope=scope).hostname in {"localhost", "127.0.0.1", "::1"}
+        )
+    except ValueError:
+        return False
+
 
 class InternalAuthMiddleware:
     def __init__(self, app):
         self.app = app
         self.key = os.environ.get("AI_INTERNAL_SECRET", "")
         if len(self.key) < 32:
-            raise RuntimeError("AI_INTERNAL_SECRET phải có ít nhất 32 ký tự")
+            raise RuntimeError(
+                "AI_INTERNAL_SECRET phải có ít nhất 32 ký tự. "
+                "Đặt cùng một khóa ngẫu nhiên trong AI/.env và BackEnd/.env.local, "
+                "sau đó khởi động lại cả AI và backend."
+            )
         self.seen = OrderedDict()
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] != "http" or is_local_docs_request(scope):
             return await self.app(scope, receive, send)
         chunks = []
         size = 0
