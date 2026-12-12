@@ -163,8 +163,12 @@ class FilePreviewActivity : AppCompatActivity() {
         )
 
         val previewUrl = intent.getStringExtra(EXTRA_PREVIEW_URL)
+            ?.takeIf { it.isNotBlank() }
+            ?: explorerItem?.previewUrl
         val analyzedImagePath = intent.getStringExtra(EXTRA_ANALYZED_IMAGE_PATH)
-        val rawFileName = intent.getStringExtra(EXTRA_FILE_NAME).orEmpty()
+        val rawFileName = intent.getStringExtra(EXTRA_FILE_NAME)
+            ?.takeIf { it.isNotBlank() }
+            ?: explorerItem?.name.orEmpty()
         val logicalFileName = explorerItem?.displayName
             ?: ExplorerItem.stripEncSuffix(rawFileName)
         val ocrText = intent.getStringExtra(EXTRA_OCR_TEXT).orEmpty()
@@ -195,7 +199,19 @@ class FilePreviewActivity : AppCompatActivity() {
                         val outFile = File(cacheDir, "preview_dec_${System.currentTimeMillis()}_$safeName")
                         outFile.outputStream().use { out ->
                             if (E2eeCryptoManager.isE2eeFile(tempEncFile)) {
-                                E2eeCryptoManager.decryptFileToStream(tempEncFile, out)
+                                val resolvedAccountId = explorerItem?.ownerUsername?.takeIf { it.isNotBlank() } ?: username
+                                val parsedUri = Uri.parse(previewUrl)
+                                val keyParam = parsedUri.getQueryParameter("k")
+                                    ?: parsedUri.fragment?.substringAfter("k=", "")?.substringBefore('&')
+                                val overrideKey = keyParam?.takeIf { it.isNotBlank() }?.let {
+                                    E2eeCryptoManager.decodeKeyFromUrlParam(it)
+                                }
+                                E2eeCryptoManager.decryptFileToStream(
+                                    encFile = tempEncFile,
+                                    output = out,
+                                    accountId = resolvedAccountId,
+                                    overrideKey = overrideKey
+                                )
                             } else {
                                 tempEncFile.inputStream().use { input ->
                                     input.copyTo(out, bufferSize = 64 * 1024)
@@ -216,9 +232,14 @@ class FilePreviewActivity : AppCompatActivity() {
                     previewLoadingIndicator.visibility = View.GONE
                     val finalUrl = resolvedUriResult.getOrNull() ?: previewUrl
                     resolvedUriResult.exceptionOrNull()?.let { err ->
+                        val friendlyMsg = if (err is javax.crypto.AEADBadTagException || err.cause is javax.crypto.AEADBadTagException) {
+                            "Không thể mở tệp được bảo vệ này trên thiết bị hiện tại"
+                        } else {
+                            err.message ?: "Không thể giải mã tệp xem trước"
+                        }
                         android.widget.Toast.makeText(
                             this@FilePreviewActivity,
-                            err.message ?: "Không thể giải mã tệp xem trước",
+                            friendlyMsg,
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                     }

@@ -126,11 +126,23 @@ class ExplorerDownloadService : Service() {
                         }
                     }
 
+                    val urlObj = response.request.url
+                    val accountFromUrl = urlObj.queryParameter("username")
+                    val keyFromUrl = (urlObj.queryParameter("k")
+                        ?: urlObj.fragment?.substringAfter("k=", "")?.substringBefore('&'))
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { E2eeCryptoManager.decodeKeyFromUrlParam(it) }
+
                     val finalName = com.example.filemanagementapp.explorer.ExplorerItem.stripEncSuffix(fileName)
                     val target = createTarget(finalName)
                     target.outputStream.use { outputStream ->
                         if (E2eeCryptoManager.isE2eeFile(tempEncFile)) {
-                            E2eeCryptoManager.decryptFileToStream(tempEncFile, outputStream)
+                            E2eeCryptoManager.decryptFileToStream(
+                                encFile = tempEncFile,
+                                output = outputStream,
+                                accountId = accountFromUrl,
+                                overrideKey = keyFromUrl
+                            )
                         } else {
                             tempEncFile.inputStream().use { input ->
                                 input.copyTo(outputStream, bufferSize = 64 * 1024)

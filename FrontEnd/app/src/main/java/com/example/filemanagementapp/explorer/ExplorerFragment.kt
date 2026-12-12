@@ -1124,9 +1124,17 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
                 android.widget.Toast.makeText(requireContext(), getString(R.string.share_toast_internal_link_copied), android.widget.Toast.LENGTH_LONG).show()
             } else {
                 val baseUrl = com.example.filemanagementapp.BuildConfig.API_BASE_URL.trimEnd('/')
+                val keySuffix = if (item.isEncryptedFile && username.isNotBlank()) {
+                    val encodedKey = com.example.filemanagementapp.security.E2eeCryptoManager.encodeKeyToUrlParam(
+                        com.example.filemanagementapp.security.E2eeCryptoManager.deriveAccountKey(username)
+                    )
+                    if (!encodedKey.isNullOrBlank()) "#k=$encodedKey" else ""
+                } else {
+                    ""
+                }
                 val existingToken = currentPublicToken
                 if (!existingToken.isNullOrBlank()) {
-                    val publicLinkUrl = "$baseUrl/share/$existingToken"
+                    val publicLinkUrl = "$baseUrl/share/$existingToken$keySuffix"
                     val clipboard = requireContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     val clip = android.content.ClipData.newPlainText("Public Link", publicLinkUrl)
                     clipboard.setPrimaryClip(clip)
@@ -1135,7 +1143,7 @@ class ExplorerFragment : Fragment(), FileActionSheetController.Callbacks {
                     viewModel.createPublicLink(item) { token ->
                         if (!token.isNullOrEmpty()) {
                             currentPublicToken = token
-                            val publicLinkUrl = "$baseUrl/share/$token"
+                            val publicLinkUrl = "$baseUrl/share/$token$keySuffix"
                             val clipboard = requireContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             val clip = android.content.ClipData.newPlainText("Public Link", publicLinkUrl)
                             clipboard.setPrimaryClip(clip)

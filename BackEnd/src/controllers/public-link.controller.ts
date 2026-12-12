@@ -489,7 +489,22 @@ const sendAppDeepLinkRedirectPage = (
     <a class="btn" href="${androidIntentLink}">Mở trong ứng dụng</a>
   </div>
   <script>
-    setTimeout(function () { window.location.href = ${JSON.stringify(appDeepLink)}; }, 150);
+    (function () {
+      var hash = window.location.hash || '';
+      var targetApp = ${JSON.stringify(appDeepLink)} + hash;
+      var btn = document.querySelector('.btn');
+      if (btn && hash && hash.indexOf('#k=') === 0) {
+        var kVal = encodeURIComponent(hash.slice(3));
+        var href = btn.getAttribute('href') || '';
+        var intentIdx = href.indexOf('#Intent;');
+        if (intentIdx !== -1) {
+          var basePart = href.slice(0, intentIdx);
+          var sep = basePart.indexOf('?') === -1 ? '?' : '&';
+          btn.setAttribute('href', basePart + sep + 'k=' + kVal + href.slice(intentIdx));
+        }
+      }
+      setTimeout(function () { window.location.href = targetApp; }, 150);
+    })();
   </script>
 </body>
 </html>`);

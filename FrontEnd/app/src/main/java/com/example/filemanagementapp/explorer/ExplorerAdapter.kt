@@ -191,6 +191,7 @@ class ExplorerAdapter(
                 fallbackIcon.visibility = View.GONE
                 previewImage.load(item.previewUrl) {
                     crossfade(true)
+                    size(320, 320)
                     setHeader("ngrok-skip-browser-warning", "69420")
                     placeholder(R.drawable.explorer_file_preview_placeholder)
                     error(R.drawable.explorer_file_preview_placeholder)

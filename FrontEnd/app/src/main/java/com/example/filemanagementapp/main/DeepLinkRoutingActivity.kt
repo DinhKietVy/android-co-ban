@@ -41,9 +41,11 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
                 ?: if (pathSegments.size >= 2 && pathSegments[0] == "share") pathSegments[1] else null
             val owner = data.getQueryParameter("owner")
             val path = data.getQueryParameter("path")
+            val linkKey = data.getQueryParameter("k")
+                ?: data.fragment?.substringAfter("k=", "")?.substringBefore('&')?.takeIf { it.isNotBlank() }
 
             if (!token.isNullOrEmpty()) {
-                handlePublicLink(token)
+                handlePublicLink(token, linkKey)
             } else if (!owner.isNullOrEmpty() && !path.isNullOrEmpty()) {
                 handleInternalLink(owner, path)
             } else {
@@ -54,16 +56,16 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
         }
     }
 
-    private fun handlePublicLink(token: String) {
+    private fun handlePublicLink(token: String, linkKey: String? = null) {
         lifecycleScope.launch {
             val result = explorerRepository.getPublicLinkInfo(token)
             if (result.isSuccess) {
                 val info = result.getOrNull()
                 if (info != null) {
                     if (info.hasPassword) {
-                        promptLinkPasswordAndOpen(token, info)
+                        promptLinkPasswordAndOpen(token, info, linkKey)
                     } else {
-                        openPublicLinkPreview(token, info, password = null)
+                        openPublicLinkPreview(token, info, password = null, linkKey = linkKey)
                     }
                 }
             } else {
@@ -74,7 +76,8 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
 
     private fun promptLinkPasswordAndOpen(
         token: String,
-        info: com.example.filemanagementapp.data.explorer.model.PublicLinkInfoResponse
+        info: com.example.filemanagementapp.data.explorer.model.PublicLinkInfoResponse,
+        linkKey: String? = null
     ) {
         progressBar.visibility = View.GONE
         val dialogView = layoutInflater.inflate(R.layout.dialog_input, null)
@@ -91,9 +94,9 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
                 val pwd = input.text?.toString().orEmpty()
                 if (pwd.isBlank()) {
                     Toast.makeText(this, R.string.share_link_password_empty, Toast.LENGTH_SHORT).show()
-                    promptLinkPasswordAndOpen(token, info)
+                    promptLinkPasswordAndOpen(token, info, linkKey)
                 } else {
-                    openPublicLinkPreview(token, info, password = pwd)
+                    openPublicLinkPreview(token, info, password = pwd, linkKey = linkKey)
                 }
             }
             .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
@@ -103,13 +106,19 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
     private fun openPublicLinkPreview(
         token: String,
         info: com.example.filemanagementapp.data.explorer.model.PublicLinkInfoResponse,
-        password: String?
+        password: String?,
+        linkKey: String? = null
     ) {
         val baseUrl = "${BuildConfig.API_BASE_URL.trimEnd('/')}/api/public-link/$token/download"
-        val previewUrl = if (!password.isNullOrBlank()) {
+        val urlWithPwd = if (!password.isNullOrBlank()) {
             "$baseUrl?password=${Uri.encode(password)}"
         } else {
             baseUrl
+        }
+        val previewUrl = if (!linkKey.isNullOrBlank()) {
+            "$urlWithPwd#k=${Uri.encode(linkKey)}"
+        } else {
+            urlWithPwd
         }
         val ext = info.fileName.substringAfterLast('.', "").lowercase()
         val type = if (ext.isNotEmpty()) ExplorerItem.Type.FILE else ExplorerItem.Type.FOLDER
@@ -122,7 +131,8 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
             modified = "",
             permission = "PUBLIC_READ",
             previewUrl = previewUrl,
-            sizeBytes = info.size
+            sizeBytes = info.size,
+            ownerUsername = info.ownerUsername
         )
 
         launchPreviewActivity(item)
@@ -137,6 +147,7 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
                     val ext = info.fileName.substringAfterLast('.', "").lowercase()
                     val type = if (ext.isNotEmpty()) ExplorerItem.Type.FILE else ExplorerItem.Type.FOLDER
                     
+                    val internalPreviewUrl = "${BuildConfig.API_BASE_URL.trimEnd('/')}/api/data/download?username=${Uri.encode(owner)}&filePath=${Uri.encode(info.filePath)}"
                     val item = ExplorerItem(
                         id = "$owner:$path",
                         name = info.fileName,
@@ -144,7 +155,9 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
                         type = type,
                         modified = "",
                         permission = info.permission ?: "READ",
-                        sizeBytes = info.size
+                        previewUrl = internalPreviewUrl,
+                        sizeBytes = info.size,
+                        ownerUsername = owner
                     )
                     
                     launchPreviewActivity(item)
@@ -164,9 +177,14 @@ class DeepLinkRoutingActivity : AppCompatActivity() {
     }
 
     private fun launchPreviewActivity(item: ExplorerItem) {
-        val intent = Intent(this, FilePreviewActivity::class.java).apply {
-            putExtra(FilePreviewActivity.EXTRA_EXPLORER_ITEM, item)
-        }
+        val intent = FilePreviewActivity.newIntent(
+            context = this,
+            item = item,
+            username = item.ownerUsername.orEmpty(),
+            analyzedImagePath = null,
+            ocrText = null,
+            aiTags = emptyList()
+        )
         startActivity(intent)
         finish()
     }

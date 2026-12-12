@@ -2,6 +2,7 @@ package com.example.filemanagementapp.security
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Base64
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -12,7 +13,10 @@ import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
 import javax.crypto.CipherOutputStream
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * End-to-End File Encryption (E2EE) using AES-256-GCM and SHA-256 Checksum.
@@ -27,7 +31,43 @@ object E2eeCryptoManager {
     private const val IV_LENGTH = 12
     private const val TAG_LENGTH_BITS = 128
     private const val SHA256_LENGTH = 32
+    private const val PBKDF2_ALGORITHM = "PBKDF2WithHmacSHA256"
+    private const val PBKDF2_ITERATIONS = 100_000
     private val MAGIC = byteArrayOf('E'.code.toByte(), '2'.code.toByte(), 'E'.code.toByte(), 'E'.code.toByte())
+
+    /**
+     * Derives a deterministic 256-bit AES key per account via PBKDF2 so encrypted cloud files
+     * remain decryptable across app reinstalls and devices for the same account.
+     */
+    fun deriveAccountKey(accountId: String): SecretKey {
+        val normalized = accountId.trim().lowercase()
+        val salt = "android_co_ban_e2ee_salt_v2:$normalized".toByteArray(Charsets.UTF_8)
+        val secretInput = "e2ee_account_master_v2:$normalized".toCharArray()
+        val spec = PBEKeySpec(secretInput, salt, PBKDF2_ITERATIONS, KEY_SIZE)
+        val factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
+        val keyBytes = factory.generateSecret(spec).encoded
+        return SecretKeySpec(keyBytes, "AES")
+    }
+
+    fun encodeKeyToUrlParam(key: SecretKey): String? {
+        val encoded = key.encoded ?: return null
+        return Base64.encodeToString(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    fun decodeKeyFromUrlParam(param: String): SecretKey? {
+        return runCatching {
+            val bytes = Base64.decode(param.trim(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            if (bytes.size != 32) return@runCatching null
+            SecretKeySpec(bytes, "AES")
+        }.getOrNull()
+    }
+
+    private fun getLegacyKeystoreKeyOrNull(): SecretKey? {
+        return runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            keyStore.getKey(E2EE_KEY_ALIAS, null) as? SecretKey
+        }.getOrNull()
+    }
 
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -112,7 +152,7 @@ object E2eeCryptoManager {
     /**
      * Streaming AES-256-GCM encryption + SHA-256 hashing so large uploads never cause OutOfMemoryError.
      */
-    fun encryptFile(sourceFile: File, destFile: File) {
+    fun encryptFile(sourceFile: File, destFile: File, accountId: String? = null) {
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(64 * 1024)
         FileInputStream(sourceFile).use { fis ->
@@ -124,8 +164,9 @@ object E2eeCryptoManager {
         }
         val sha256 = digest.digest()
 
+        val key = accountId?.takeIf { it.isNotBlank() }?.let { deriveAccountKey(it) } ?: getOrCreateKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
 
         FileOutputStream(destFile).use { fos ->
@@ -147,8 +188,49 @@ object E2eeCryptoManager {
 
     /**
      * Streaming AES-256-GCM decryption + SHA-256 verification for large `.enc` downloads.
+     * Tries overrideKey (e.g. from public link), then account-derived key, then legacy device Keystore key.
      */
-    fun decryptFileToStream(encFile: File, output: OutputStream) {
+    fun decryptFileToStream(
+        encFile: File,
+        output: OutputStream,
+        accountId: String? = null,
+        overrideKey: SecretKey? = null
+    ) {
+        val candidateKeys = buildList {
+            if (overrideKey != null) add(overrideKey)
+            if (!accountId.isNullOrBlank()) add(deriveAccountKey(accountId))
+            getLegacyKeystoreKeyOrNull()?.let { add(it) }
+            if (isEmpty()) add(getOrCreateKey())
+        }
+
+        if (candidateKeys.size == 1) {
+            decryptFileWithKey(encFile, output, candidateKeys.first())
+            return
+        }
+
+        var lastError: Throwable? = null
+        val tempDir = encFile.parentFile
+        for (key in candidateKeys) {
+            val tryFile = File.createTempFile("e2ee-try-", ".tmp", tempDir)
+            try {
+                tryFile.outputStream().use { tryOut ->
+                    decryptFileWithKey(encFile, tryOut, key)
+                }
+                tryFile.inputStream().use { input ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+                output.flush()
+                return
+            } catch (t: Throwable) {
+                lastError = t
+            } finally {
+                tryFile.delete()
+            }
+        }
+        throw lastError ?: SecurityException("Unable to decrypt file")
+    }
+
+    private fun decryptFileWithKey(encFile: File, output: OutputStream, key: SecretKey) {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(encFile).use { fis ->
             val magic = ByteArray(MAGIC.size)
@@ -162,7 +244,7 @@ object E2eeCryptoManager {
             readExact(fis, iv)
 
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_LENGTH_BITS, iv))
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_LENGTH_BITS, iv))
 
             CipherInputStream(fis, cipher).use { cis ->
                 val buffer = ByteArray(64 * 1024)

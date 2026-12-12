@@ -120,7 +120,7 @@ class ExplorerUploadService : Service() {
         val uploadFileName = if (shouldEncrypt) "$fileName.enc" else fileName
         val uploadTempFile = if (shouldEncrypt) {
             File.createTempFile("upload-enc-", "-$uploadFileName", cacheDir).also { encFile ->
-                E2eeCryptoManager.encryptFile(rawTempFile, encFile)
+                E2eeCryptoManager.encryptFile(rawTempFile, encFile, accountId = username)
                 rawTempFile.delete()
             }
         } else {

@@ -12,8 +12,13 @@ import com.example.filemanagementapp.security.AppSecurityManager
 import com.example.filemanagementapp.security.E2eeCryptoManager
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.ResponseBody
+import okio.BufferedSource
+import okio.buffer
+import okio.source
+import java.io.File
 
 class FileManagementApp : Application(), ImageLoaderFactory {
     private val applicationScope = MainScope()
@@ -40,18 +45,49 @@ class FileManagementApp : Application(), ImageLoaderFactory {
                 val isEncUrl = request.url.queryParameter("filePath")
                     ?.endsWith(".enc", ignoreCase = true) == true
                 if (response.isSuccessful && isEncUrl) {
-                    val encBytes = response.body?.bytes()
-                    if (encBytes != null && E2eeCryptoManager.isE2eePayload(encBytes)) {
-                        val decrypted = runCatching { E2eeCryptoManager.decryptBytes(encBytes) }.getOrNull()
-                        if (decrypted != null) {
+                    val body = response.body
+                    if (body != null) {
+                        val tempEncFile = File.createTempFile("coil-enc-", ".enc", cacheDir)
+                        var tempDecFile: File? = null
+                        try {
+                            tempEncFile.outputStream().use { out ->
+                                body.byteStream().use { input ->
+                                    input.copyTo(out, bufferSize = 64 * 1024)
+                                }
+                            }
+                            body.close()
+
+                            if (E2eeCryptoManager.isE2eeFile(tempEncFile)) {
+                                val decFile = File.createTempFile("coil-dec-", ".tmp", cacheDir)
+                                tempDecFile = decFile
+                                val accountId = request.url.queryParameter("username")
+                                val decryptedOk = runCatching {
+                                    decFile.outputStream().use { out ->
+                                        E2eeCryptoManager.decryptFileToStream(
+                                            encFile = tempEncFile,
+                                            output = out,
+                                            accountId = accountId
+                                        )
+                                    }
+                                }.isSuccess
+                                if (decryptedOk) {
+                                    tempEncFile.delete()
+                                    return@addInterceptor response.newBuilder()
+                                        .body(fileBackedResponseBody(decFile, "image/*".toMediaTypeOrNull()))
+                                        .build()
+                                }
+                                decFile.delete()
+                                tempDecFile = null
+                            }
+
                             return@addInterceptor response.newBuilder()
-                                .body(decrypted.toResponseBody("image/*".toMediaTypeOrNull()))
+                                .body(fileBackedResponseBody(tempEncFile, body.contentType()))
                                 .build()
+                        } catch (t: Throwable) {
+                            tempEncFile.delete()
+                            tempDecFile?.delete()
+                            throw t
                         }
-                    } else if (encBytes != null) {
-                        return@addInterceptor response.newBuilder()
-                            .body(encBytes.toResponseBody(response.body?.contentType()))
-                            .build()
                     }
                 }
                 response
@@ -62,5 +98,18 @@ class FileManagementApp : Application(), ImageLoaderFactory {
             .okHttpClient { imageClient }
             .crossfade(true)
             .build()
+    }
+
+    private fun fileBackedResponseBody(file: File, contentType: MediaType?): ResponseBody {
+        val source = file.source().buffer()
+        return object : ResponseBody() {
+            override fun contentType(): MediaType? = contentType
+            override fun contentLength(): Long = file.length()
+            override fun source(): BufferedSource = source
+            override fun close() {
+                runCatching { source.close() }
+                file.delete()
+            }
+        }
     }
 }
