@@ -33,17 +33,6 @@ const parseDeviceName = (userAgent: string | undefined): string => {
     return 'Unknown Device';
 };
 
-/**
- * Lấy IP thực của client (hỗ trợ proxy/nginx với X-Forwarded-For).
- */
-const getClientIP = (req: Request): string => {
-    const forwarded = req.headers['x-forwarded-for'];
-    if (forwarded) {
-        return String(forwarded).split(',')[0].trim();
-    }
-    return req.socket?.remoteAddress || req.ip || 'unknown';
-};
-
 const bcrypt = require('bcrypt');
 
 const ensureUserFolder = (username: string) => {
@@ -131,7 +120,7 @@ const handleDevice2FAOrIssueCookies = async (
   successStatus = 200
 ) => {
   const fingerprint = normalizeFingerprint(deviceFingerprint);
-  const ipAddress = getClientIP(req);
+  const ipAddress = req.ip || req.socket.remoteAddress || 'unknown';
   const deviceName = parseDeviceName(req.headers['user-agent']);
 
   if (fingerprint) {

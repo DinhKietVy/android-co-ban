@@ -13,6 +13,9 @@ import { rateLimitMiddleware } from './middleware/rateLimit.middleware';
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Mặc định ngrok kết nối qua localhost. Nếu proxy ở máy khác, khai báo IP/CIDR của proxy.
+app.set('trust proxy', process.env.TRUSTED_PROXIES?.trim() || 'loopback');
+
 app.use(cookieParser())
 app.use(cors({
   origin: true, // Cho phép tất cả các origin trong lúc dev bằng ngrok
